@@ -1,0 +1,14 @@
+{
+  "extensionName": {
+    "message": "Bilibili Tag & UP Blocker · Ad-Free",
+    "description": "Extension name shown in the browser and Microsoft Edge Add-ons"
+  },
+  "extensionShortName": {
+    "message": "Bili Blocker",
+    "description": "Short name used when there is not enough space"
+  },
+  "extensionDescription": {
+    "message": "Hide Bilibili videos by tag or uploader, block promo cards, and filter feed, watch-page and floating ads locally. No tracking.",
+    "description": "Extension summary and store listing short description"
+  }
+}

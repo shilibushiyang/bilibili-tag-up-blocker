@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B站标签与UP主屏蔽·去广告版 · Edge 扩展</title>
+<style>
+  :root { --ink:#221f2b; --muted:#64677a; --pink:#fb7299; --pink-dark:#d94f7c; --pink-soft:#ffe4ee; --blue:#5b8cff; --line:#f0dce6; --bg:#fff7fa; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin:0; color:var(--ink); font:16px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; background:var(--bg); }
+  a { color: var(--pink-dark); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+  header.hero { background: linear-gradient(135deg, #fff1f7 0%, #ffe1ee 42%, #e9f0ff 100%); padding: 58px 0 46px; border-bottom: 1px solid var(--line); }
+  .hero-grid { display:grid; grid-template-columns: 1.05fr .95fr; gap: 42px; align-items:center; }
+  .brand { display:flex; align-items:center; gap:14px; margin-bottom: 22px; }
+  .brand img { width:64px; height:64px; border-radius:16px; box-shadow: 0 8px 24px rgba(251,114,153,.35); }
+  .brand span { font-weight:700; letter-spacing:.5px; color:var(--pink-dark); }
+  h1 { font-size: clamp(30px, 4.4vw, 46px); line-height:1.22; margin: 0 0 16px; letter-spacing:.5px; }
+  h1 em { font-style: normal; color: var(--pink); }
+  .lead { font-size: 18px; color:#4f5366; margin: 0 0 26px; max-width: 560px; }
+  .actions { display:flex; flex-wrap:wrap; gap:12px; margin-bottom: 16px; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; padding: 12px 22px; border-radius: 999px; text-decoration:none; font-weight:700; font-size:15px; background:var(--pink); color:#fff; box-shadow: 0 10px 22px rgba(251,114,153,.32); }
+  .btn.ghost { background:#fff; color:var(--pink-dark); border:1px solid #ffd0e0; box-shadow:none; }
+  .hero-note { font-size: 13px; color:#7c8093; margin: 0; }
+  .shot { border-radius: 18px; overflow:hidden; box-shadow: 0 24px 60px rgba(190,80,120,.22); border: 1px solid #fff; background:#fff; }
+  .shot img { display:block; width:100%; height:auto; }
+  main { padding: 54px 0 30px; }
+  .section-title { font-size: 26px; margin: 0 0 8px; }
+  .section-sub { color:var(--muted); margin: 0 0 26px; }
+  .cards { display:grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius: 16px; padding: 22px 20px; box-shadow: 0 8px 24px rgba(190,80,120,.05); }
+  .card .ico { width:40px; height:40px; border-radius:12px; background:var(--pink-soft); color:var(--pink-dark); display:flex; align-items:center; justify-content:center; font-weight:800; margin-bottom: 12px; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.65; }
+  .steps { display:grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 18px; }
+  .step { background:#fff; border:1px solid var(--line); border-radius: 16px; padding: 20px; }
+  .step b { display:inline-flex; width:28px; height:28px; border-radius:50%; background:var(--pink); color:#fff; align-items:center; justify-content:center; font-size:14px; margin-bottom: 8px; }
+  .step h3 { margin: 0 0 4px; font-size: 16px; }
+  .step p { margin: 0; font-size: 14px; color:var(--muted); }
+  .panel { background:#fff; border:1px solid var(--line); border-radius: 18px; padding: 26px 28px; margin-top: 22px; }
+  .panel h3 { margin: 0 0 8px; font-size: 18px; }
+  .panel p, .panel li { color:#42465a; font-size: 14.5px; }
+  .panel ul { margin: 8px 0 0; padding-left: 1.2em; }
+  table { width:100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+  th, td { text-align:left; padding: 8px 10px; border-bottom: 1px solid #f3e4ec; color:#42465a; vertical-align: top; }
+  th { color: var(--pink-dark); font-weight:700; white-space: nowrap; }
+  .two { display:grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .gallery { display:grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 18px; }
+  .gallery figure { margin:0; background:#fff; border:1px solid var(--line); border-radius: 16px; overflow:hidden; box-shadow: 0 10px 26px rgba(190,80,120,.08); }
+  .gallery img { display:block; width:100%; height:auto; }
+  .gallery figcaption { padding: 10px 14px; font-size: 13.5px; color: var(--muted); }
+  .tag { display:inline-block; background:var(--pink-soft); color:var(--pink-dark); border-radius:999px; padding: 3px 10px; font-size: 12px; font-weight:700; margin-bottom: 8px; }
+  footer { border-top:1px solid var(--line); margin-top: 46px; padding: 24px 0 38px; color:var(--muted); font-size: 13.5px; }
+  footer .wrap { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; }
+  @media (max-width: 900px) { .hero-grid { grid-template-columns: 1fr; gap: 28px; } .cards { grid-template-columns: repeat(2, 1fr); } .steps { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) { .wrap { padding: 0 16px; } header.hero { padding: 36px 0 30px; } .cards, .two, .gallery { grid-template-columns: 1fr; } .panel { padding: 20px; } }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="brand">
+        <img src="logo-300.png" alt="B站标签与UP主屏蔽·去广告版图标">
+        <span>bilibili-tag-up-blocker · v0.4.0</span>
+      </div>
+      <h1>B站标签与UP主屏蔽<br><em>·去广告版</em></h1>
+      <p class="lead">按标签 / UP 主本地隐藏 B 站视频，按需屏蔽创作激励、分区引流与蓝色话题卡片，并内置广告拦截：信息流、播放页、浮窗与滚动大屏轮播广告一键隐藏。只在本机生效，不改 B 站账号。</p>
+      <div class="actions">
+        <a class="btn" href="https://microsoftedge.microsoft.com/addons/search?q=B%E7%AB%99%E6%A0%87%E7%AD%BE%E4%B8%8EUP%E4%B8%BB%E5%B1%8F%E8%94%BD">在 Edge 加载项商店查看</a>
+        <a class="btn ghost" href="https://github.com/shilibushiyang/bilibili-tag-up-blocker/releases/latest">下载扩展 zip</a>
+        <a class="btn ghost" href="https://github.com/shilibushiyang/bilibili-tag-up-blocker">查看源码</a>
+      </div>
+      <p class="hero-note">Edge / Chromium Manifest V3 · 免费开源（PolyForm Noncommercial 1.0.0）· 官方渠道仅 Edge 加载项商店与 GitHub</p>
+    </div>
+    <div class="shot">
+      <img src="screenshot-1280x800.png" alt="B站标签与UP主屏蔽·去广告版 弹窗界面与功能说明">
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <h2 class="section-title">五个核心能力</h2>
+  <p class="section-sub">只在本机隐藏页面元素，不写 B 站黑名单、不发评论、不改账号数据。</p>
+  <section class="cards">
+    <article class="card">
+      <div class="ico">签</div>
+      <h3>屏蔽标签</h3>
+      <p>输入标签即可隐藏含该标签的视频；默认精确匹配，写 <code>/关键词/</code> 可模糊或正则。药丸标签点一下可改可删，支持批量粘贴。</p>
+    </article>
+    <article class="card">
+      <div class="ico">UP</div>
+      <h3>屏蔽 UP 主</h3>
+      <p>支持 UP 主名称、UID、空间链接三种输入，这些 UP 主的视频全部隐藏。</p>
+    </article>
+    <article class="card">
+      <div class="ico">滤</div>
+      <h3>创作激励 · 分区引流 · 蓝色话题</h3>
+      <p>按需开启：标签或活动名含「激励」「扶持计划」「有奖」「征文」的视频、首页带「课堂 / 综艺 / 直播」等角标的卡片、带蓝色话题标签的活动视频。</p>
+    </article>
+    <article class="card">
+      <div class="ico">广</div>
+      <h3>内置广告拦截</h3>
+      <p>信息流广告（首页、搜索，含首页滚动大屏轮播）、播放页广告（右侧推广卡、活动条与广告位）、浮窗广告（右下角「查看详情」等），三类可分别关闭。</p>
+    </article>
+    <article class="card">
+      <div class="ico">关</div>
+      <h3>一键总开关</h3>
+      <p>弹窗右上角电源图标可关闭整个插件，关闭后撤掉对页面的全部改动，再点恢复；弹窗底部实时显示本页已隐藏的视频与广告数量。</p>
+    </article>
+    <article class="card">
+      <div class="ico">本</div>
+      <h3>本地生效 · 免刷新</h3>
+      <p>改动即时生效；扩展安装或重载前已打开的 B 站页面，点一下图标自动补注入，无需刷新。设置与标签缓存只保存在本机。</p>
+    </article>
+  </section>
+
+  <h2 class="section-title" style="margin-top:46px">三步开始使用</h2>
+  <section class="steps">
+    <div class="step"><b>1</b><h3>安装</h3><p>从 Microsoft Edge 加载项商店安装；或下载 Releases 里的 zip 解压后，在 edge://extensions 开启开发人员模式，用「加载解压缩的扩展」选择文件夹。</p></div>
+    <div class="step"><b>2</b><h3>打开 B 站</h3><p>访问 www.bilibili.com、搜索页、UP 主空间或动态页；扩展自动生效，工具栏图标上的数字即当前页已隐藏数量。</p></div>
+    <div class="step"><b>3</b><h3>按需设置</h3><p>点击工具栏图标，在弹窗里添加标签 / UP 主、开关各项屏蔽与广告分类，即时生效；点「清空全部」可恢复默认。</p></div>
+  </section>
+
+  <h2 class="section-title" style="margin-top:46px">界面速览</h2>
+  <section class="gallery">
+    <figure><img src="screenshot-home.png" alt="首页广告隐藏功能示意"><figcaption>首页（功能示意）：信息流广告、滚动大屏轮播、浮窗广告自动隐藏</figcaption></figure>
+    <figure><img src="screenshot-search.png" alt="搜索页广告隐藏功能示意"><figcaption>搜索页（功能示意）：推广卡片整格隐藏，普通结果不受影响</figcaption></figure>
+    <figure><img src="screenshot-settings.png" alt="弹窗开关说明"><figcaption>弹窗：右侧电源图标总开关，各类屏蔽与广告分类单独可控</figcaption></figure>
+    <figure><img src="screenshot-1280x800.png" alt="功能总览"><figcaption>功能总览：屏蔽标签 / UP 主 / 创作激励 · 分区引流 / 内置广告拦截</figcaption></figure>
+  </section>
+
+  <div class="two" style="margin-top:30px">
+    <section class="panel">
+      <span class="tag">隐私</span>
+      <h3>数据只留在本机</h3>
+      <ul>
+        <li>没有维护者服务器，不收集、不上传、不出售任何数据；无统计、无追踪、无广告代码、无远程代码。</li>
+        <li>屏蔽只在本机页面内隐藏元素：不写 B 站黑名单，不改账号，不发送修改请求。</li>
+        <li>开启标签相关屏蔽时，从当前 B 站页面直接请求 B 站官方标签接口（api.bilibili.com）获取视频标签，结果只在本机缓存 7 天（最多 1500 条）。</li>
+        <li>权限只有 storage、activeTab、scripting，以及 www / search / space / t.bilibili.com 四个 B 站页面；不申请其他权限。</li>
+      </ul>
+      <p style="margin-top:12px"><a href="privacy.html">查看完整隐私政策 →</a></p>
+    </section>
+    <section class="panel">
+      <span class="tag">开源 · 免费</span>
+      <h3>许可证与官方渠道</h3>
+      <ul>
+        <li>本项目采用 <strong>PolyForm Noncommercial License 1.0.0</strong>：允许个人学习、研究与非商业使用；<strong>禁止</strong>未经书面许可用于商业目的，包括打包上架、转售、向他人收费或作为付费服务的一部分。</li>
+        <li>官方发布渠道只有 <strong>Microsoft Edge 加载项商店</strong> 与本项目的 <a href="https://github.com/shilibushiyang/bilibili-tag-up-blocker">GitHub 仓库</a>。</li>
+        <li>如果你是通过付费渠道获得的，说明你被骗了：请立即申请退款并向平台举报。</li>
+        <li>本扩展是与哔哩哔哩官方无关的第三方工具。</li>
+      </ul>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h3>权限说明</h3>
+    <table>
+      <tr><th>权限</th><th>用途</th></tr>
+      <tr><td>storage</td><td>在本机保存开关、标签 / UP 主列表、自定义规则与标签缓存。</td></tr>
+      <tr><td>activeTab</td><td>点击扩展图标后读取当前标签页地址，判断是否为 B 站页面。</td></tr>
+      <tr><td>scripting</td><td>点击扩展图标后，为已打开的 B 站页面补注入屏蔽脚本，免刷新生效。</td></tr>
+      <tr><td>B 站页面（www / search / space / t）</td><td>在这些页面运行屏蔽脚本与样式；不在其他网站运行。</td></tr>
+    </table>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>B站标签与UP主屏蔽·去广告版 · v0.4.0 · 第三方开源项目，与哔哩哔哩官方无关</span>
+    <span><a href="https://github.com/shilibushiyang/bilibili-tag-up-blocker">GitHub</a> · <a href="privacy.html">隐私政策</a> · <a href="https://github.com/shilibushiyang/bilibili-tag-up-blocker/issues">问题反馈</a></span>
+  </div>
+</footer>
+</body>
+</html>

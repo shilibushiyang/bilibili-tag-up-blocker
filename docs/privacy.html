@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隐私政策 · B站标签与UP主屏蔽·去广告版</title>
+<style>
+  :root { --ink:#2a2230; --muted:#6b6679; --pink:#fb7299; --pink-dark:#c2477a; --line:#f0dce6; --bg:#fff7fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
+  .wrap { max-width: 840px; margin: 0 auto; padding: 48px 24px 64px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:18px; padding: 36px 40px; box-shadow: 0 10px 30px rgba(190,80,120,.07); }
+  .top { display:flex; align-items:center; gap:14px; margin-bottom: 8px; }
+  .top img { width:56px; height:56px; border-radius:14px; }
+  h1 { font-size: 27px; line-height:1.3; margin: 0; letter-spacing:.2px; }
+  .updated { color:var(--muted); font-size:14px; margin: 4px 0 24px; }
+  h2 { font-size: 18px; margin: 28px 0 8px; color: var(--pink-dark); }
+  p, li { color:#443c50; }
+  ul { padding-left: 1.25em; margin: 8px 0; }
+  a { color: var(--pink-dark); }
+  code { background:#ffeaf2; color:#c2477a; border-radius:5px; padding: 1px 6px; font-size: 14px; }
+  .back { display:inline-block; margin-bottom:18px; color:var(--pink-dark); text-decoration:none; font-size:14px; }
+  .note { background:#fff0f6; border:1px solid #ffd3e2; border-radius:12px; padding: 14px 16px; font-size:14px; color:#7a3c59; }
+  table { width:100%; border-collapse: collapse; margin: 10px 0; font-size: 14.5px; }
+  th, td { text-align:left; padding: 8px 10px; border-bottom: 1px solid #f5e3ec; vertical-align: top; color:#443c50; }
+  th { color: var(--pink-dark); white-space: nowrap; }
+  hr { border: none; border-top: 1px dashed #eccfdd; margin: 34px 0 22px; }
+  @media (max-width: 600px) { .wrap { padding: 24px 14px 40px; } .card { padding: 24px 20px; border-radius:14px; } h1 { font-size:21px; } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <a class="back" href="index.html">← 返回项目首页</a>
+  <article class="card">
+    <div class="top">
+      <img src="logo-300.png" alt="B站标签与UP主屏蔽·去广告版图标">
+      <h1>隐私政策</h1>
+    </div>
+    <p class="updated">适用扩展：B站标签与UP主屏蔽·去广告版（Bilibili Tag &amp; UP Blocker · Ad-Free） · 生效日期：2026-12-26</p>
+
+    <p>本隐私政策说明“B站标签与UP主屏蔽·去广告版”（以下简称“本扩展”）如何处理你的信息。本扩展是与哔哩哔哩（bilibili）官方无关的第三方开源工具，遵循“数据只留在本机”的原则。</p>
+
+    <h2>1. 总体原则</h2>
+    <ul>
+      <li>本扩展没有自建服务器，不向维护者或任何第三方发送、出售、共享任何数据。</li>
+      <li>不包含统计分析、追踪、广告或远程代码。</li>
+      <li>不收集个人身份信息、账号密码、支付信息、位置信息或通讯录。</li>
+      <li>所有屏蔽、过滤与缓存都只发生在你的设备上。</li>
+    </ul>
+
+    <h2>2. 本扩展会读取哪些信息（仅在本机使用）</h2>
+    <ul>
+      <li><strong>B 站页面上的内容</strong>：在你浏览 bilibili.com 相关页面时，本扩展会读取页面上的视频卡片信息（标题、BV 号、UP 主昵称 / UID、标签、角标、推荐语、页面文字的截取片段）以及你设置的屏蔽规则，用于判断某张卡片或广告是否应当隐藏。这些信息只在本机内存中比对，不会离开你的设备。</li>
+      <li><strong>当前标签页地址</strong>：在你点击扩展图标时，本扩展会读取当前标签页的网址，仅用于判断它是否为 B 站页面，以决定是否在弹窗中显示本页统计、是否需要补注入脚本。</li>
+      <li><strong>页面 DOM 与样式</strong>：本扩展通过隐藏元素（添加类名或注入样式表）实现屏蔽，只改动本机浏览器里显示的页面，不向 B 站发送任何修改请求，不写 B 站黑名单，不改动你的 B 站账号数据。</li>
+    </ul>
+
+    <h2>3. 网络请求说明</h2>
+    <p>为了保证“按标签屏蔽”能拿到视频标签，本扩展在以下情况下会从当前 B 站页面直接向 <strong>B 站官方接口</strong> 发起请求：</p>
+    <ul>
+      <li><strong>请求地址</strong>：<code>https://api.bilibili.com/x/web-interface/view/detail/tag?bvid=&lt;视频BV号&gt;</code></li>
+      <li><strong>请求时机</strong>：仅当你在弹窗里添加了屏蔽标签，或开启了“屏蔽创作激励类视频”“蓝色话题活动也屏蔽”等需要标签的开关，并且页面上出现了带 BV 号的视频卡片或打开了视频播放页时。</li>
+      <li><strong>请求内容</strong>：只有视频 BV 号与浏览器本来就会携带的 B 站 Cookie / 请求头（与你手动打开该视频页时 B 站页面自身的请求一致）。</li>
+      <li><strong>请求去向</strong>：只发往 <code>api.bilibili.com</code>（B 站官方域名），<strong>不经过维护者的服务器，也不经过任何第三方</strong>。</li>
+      <li><strong>返回结果</strong>：只用于本机判断是否命中你设置的屏蔽规则。</li>
+    </ul>
+    <p>除此之外，本扩展不会发起任何其他网络请求，不加载远程脚本、远程样式或远程配置。</p>
+
+    <h2>4. 本地存储</h2>
+    <table>
+      <tr><th>存储位置</th><th>内容</th><th>用途</th><th>清除方式</th></tr>
+      <tr><td><code>chrome.storage.local</code></td><td>开关设置、屏蔽标签列表、屏蔽 UP 主列表、自定义规则文本</td><td>记住你的配置</td><td>卸载扩展，或在弹窗点「清空全部」</td></tr>
+      <tr><td><code>chrome.storage.local</code></td><td>视频标签缓存（BV 号 → 标签 / 话题名，最多 1500 条，有效期 7 天）</td><td>减少对 B 站标签接口的重复请求</td><td>7 天后过期，或卸载扩展</td></tr>
+      <tr><td>页面 <code>sessionStorage</code></td><td><code>bfa_dismiss_&lt;BV号&gt;</code> 标记</td><td>记住你在播放页点了「仍然观看」，当前标签页内不再提示</td><td>关闭标签页即失效</td></tr>
+    </table>
+    <p>以上数据都保存在你的设备上，不包含个人身份信息，卸载扩展后由浏览器清除。</p>
+
+    <h2>5. 权限用途</h2>
+    <ul>
+      <li><strong>storage</strong>：在本机保存上述配置与标签缓存。</li>
+      <li><strong>activeTab</strong>：在你点击扩展图标后读取当前标签页地址，判断是否为 B 站页面，以便显示本页统计和补注入脚本。</li>
+      <li><strong>scripting</strong>：在你点击扩展图标后，为已打开的 B 站页面补注入屏蔽脚本与样式，使扩展安装或重新加载前打开的页面无需刷新即可生效。</li>
+      <li><strong>访问 B 站相关页面</strong>（<code>https://www.bilibili.com/*</code>、<code>https://search.bilibili.com/*</code>、<code>https://space.bilibili.com/*</code>、<code>https://t.bilibili.com/*</code>）：在这些页面运行屏蔽脚本与样式。本扩展不会在其他网站上运行，也不申请任何与屏蔽无关的权限（如麦克风、摄像头、下载、历史记录等）。</li>
+    </ul>
+
+    <h2>6. 第三方</h2>
+    <p>B 站页面本身的功能（登录、播放、推荐等）由哔哩哔哩按其自身隐私政策提供，与本扩展无关。本扩展不会把你的数据提供给哔哩哔哩或任何其他方（第 3 节所述的标签查询请求是浏览器直接发往 B 站官方接口，与页面自身请求性质相同）。</p>
+
+    <h2>7. 联系方式与政策变更</h2>
+    <ul>
+      <li>联系方式：请通过本项目 GitHub 仓库的 Issues 联系维护者：<a href="https://github.com/shilibushiyang/bilibili-tag-up-blocker/issues">github.com/shilibushiyang/bilibili-tag-up-blocker/issues</a></li>
+      <li>如本政策有更新，将在本页面发布并更新生效日期。</li>
+    </ul>
+
+    <hr>
+
+    <h2>English Summary</h2>
+    <p>Bilibili Tag &amp; UP Blocker · Ad-Free is a free, open-source extension that hides unwanted Bilibili video cards and ad slots locally in your browser based on rules you configure (tags, uploaders, category switches).</p>
+    <ul>
+      <li><strong>No data collection, no tracking, no remote code.</strong> All filtering happens on your device. There is no maintainer server.</li>
+      <li><strong>Local processing only.</strong> The extension reads card information on bilibili.com pages (title, BV id, uploader, tags, badges) solely to decide what to hide. Nothing is transmitted to us or any third party.</li>
+      <li><strong>Direct requests to Bilibili's own tag endpoint only.</strong> When tag-based blocking is enabled, the extension requests <code>https://api.bilibili.com/x/web-interface/view/detail/tag?bvid=&lt;BV id&gt;</code> directly from the bilibili.com page to read that video's tags, with the same cookies the page itself uses. No request goes through any other server.</li>
+      <li><strong>Local storage.</strong> Settings, tag lists and a 7-day tag cache (max 1500 entries) are stored in <code>chrome.storage.local</code>; the “watch anyway” dismissal flag is stored in the page's <code>sessionStorage</code>. Uninstalling the extension clears them.</li>
+      <li><strong>Permissions.</strong> <code>storage</code> (local settings), <code>activeTab</code> (check the current tab URL after you click the icon), <code>scripting</code> (inject the content script into already-open Bilibili tabs on demand), and host access limited to <code>www</code> / <code>search</code> / <code>space</code> / <code>t.bilibili.com</code>.</li>
+      <li><strong>Contact.</strong> Please open an issue at <a href="https://github.com/shilibushiyang/bilibili-tag-up-blocker/issues">github.com/shilibushiyang/bilibili-tag-up-blocker/issues</a>.</li>
+    </ul>
+
+    <p class="note">本扩展与哔哩哔哩官方无关；哔哩哔哩、Bilibili 等名称仅用于说明本扩展的适用网站。本项目采用 PolyForm Noncommercial License 1.0.0 免费开源，官方渠道仅 Microsoft Edge 加载项商店与本项目 GitHub 仓库。</p>
+  </article>
+</main>
+</body>
+</html>

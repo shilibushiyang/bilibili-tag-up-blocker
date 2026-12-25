@@ -1,0 +1,14 @@
+{
+  "extensionName": {
+    "message": "B站标签与UP主屏蔽·去广告版",
+    "description": "扩展在浏览器和 Microsoft Edge 加载项商店中显示的名称"
+  },
+  "extensionShortName": {
+    "message": "B站屏蔽去广告版",
+    "description": "空间不足时显示的简称"
+  },
+  "extensionDescription": {
+    "message": "在哔哩哔哩（B站）本地隐藏含指定标签或 UP 主的视频、创作激励与分区引流卡片，并内置广告拦截：过滤信息流、播放页和浮窗广告，数据只存本机。",
+    "description": "扩展简介，同时用作商店列表的简短说明"
+  }
+}
