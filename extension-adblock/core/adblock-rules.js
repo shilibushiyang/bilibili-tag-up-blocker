@@ -77,6 +77,13 @@
       'bilibili.com##.strip-ad-stock-anchor',
       'bilibili.com##.activity-m-v1', // 活动条
       'bilibili.com##.video-resource-list__item:has(.activity-m-v1)', // 连同外层列表项一起隐藏，不留空位
+      // ---- v0.4.1：播放页视频下方推广横幅 ----
+      // 位置在标签行下面、评论区上面：.video-resource-list > .video-resource-list__item > a.promo-banner[href 外链]
+      //   > .video-resource-card（封面 +「花生Pro也能做同款」等标题 / 描述 /「立即查看」按钮），
+      // 广告数据来自页面内嵌的 promoBannerKv（如 huasheng），和活动条 .activity-m-v1 不是同一个组件。
+      // 外层 .video-resource-list 带 margin: 24px 0，只藏里面的横幅会留下约 48px 的空白，所以整条列表一起隐藏。
+      'bilibili.com##.promo-banner', // 推广横幅本体（外链广告卡片）
+      'bilibili.com##.video-resource-list:has(.promo-banner)', // 连同外层列表容器一起隐藏，不留空位
       'bilibili.com##.video-card-common:has(> .card-pic > a[href*="cm.bilibili.com"][data-target-url])',
     ],
 

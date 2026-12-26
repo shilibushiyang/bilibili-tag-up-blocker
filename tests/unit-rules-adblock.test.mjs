@@ -203,12 +203,12 @@ test('配置新增 customAdRules：默认空字符串，保留并规整文本，
   assert.equal(BF.normalizeConfig({ customAdRules: 123 }).customAdRules, '');
 });
 
-test('去广告版 manifest：v0.4.0，中英文本地化（default_locale=zh_CN），内容脚本加载 adfilters / adblock-rules；弹窗不显示自定义规则界面但保留底层能力，右上角有总开关图标', () => {
+test('去广告版 manifest：v0.4.1，中英文本地化（default_locale=zh_CN），内容脚本加载 adfilters / adblock-rules；弹窗不显示自定义规则界面但保留底层能力，右上角有总开关图标', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const m = JSON.parse(fs.readFileSync(path.join(root, 'extension-adblock', 'manifest.json'), 'utf8'));
-  assert.equal(m.version, '0.4.0');
+  assert.equal(m.version, '0.4.1');
   // 本地化：默认简体中文，商店包才能被 Partner Center 识别为 Chinese (Simplified)，中文搜索才会有中文列表
   assert.equal(m.default_locale, 'zh_CN');
   assert.equal(m.name, '__MSG_extensionName__');
@@ -392,10 +392,38 @@ test('首页「滚动大屏」活动轮播（v0.3.6）：.recommended-swipe 由�
   for (const sel of onWww) {
     assert.ok(!/^\.(feed-card|bili-feed-card|bili-video-card|floor-single-card)$/.test(sel.trim()), '不该隐藏普通卡片：' + sel);
   }
-  // 5) 规则总数（34 → 47 → 48）与分类归属：归在「信息流广告」（首页推广位）
+  // 5) 规则总数（34 → 47 → 48 → 50）与分类归属：归在「信息流广告」（首页推广位）
   assert.equal(feed.filter((r) => /##\.recommended-swipe\s*$/.test(r)).length, 1);
   const total = ['feed', 'watch', 'float'].reduce((n, k) => n + BF.ADBLOCK_RULES[k].length, 0);
-  assert.equal(total, 48);
+  assert.equal(total, 50);
+});
+
+test('播放页视频下方推广横幅（v0.4.1）：.promo-banner 与 .video-resource-list:has(.promo-banner) 由内置播放页规则整条隐藏', () => {
+  require('../extension-adblock/core/selectors.js');
+  const watch = BF.ADBLOCK_RULES.watch;
+  // 1) 规则存在、能编译、在 www.bilibili.com 生效
+  for (const r of ['bilibili.com##.promo-banner', 'bilibili.com##.video-resource-list:has(.promo-banner)']) {
+    assert.ok(watch.includes(r), 'ADBLOCK_RULES.watch 缺少：' + r);
+  }
+  const compiled = BF.compileAdRules(watch);
+  assert.equal(compiled.errors.length, 0, JSON.stringify(compiled.errors));
+  const onWww = BF.selectorsForHost(compiled.rules, 'www.bilibili.com');
+  assert.ok(onWww.includes('.promo-banner'));
+  assert.ok(onWww.includes('.video-resource-list:has(.promo-banner)'));
+  // 2) 生成的 CSS 把推广横幅和外层列表容器都 display:none（外层带 margin:24px 0，只藏横幅会留空白）
+  const css = BF.buildAdCss(onWww);
+  assert.ok(css.includes('.promo-banner { display: none !important; }'));
+  assert.ok(css.includes('.video-resource-list:has(.promo-banner) { display: none !important; }'));
+  // 3) 不能按通用容器类一刀切隐藏（只在外层列表里出现 promo-banner 时才隐藏整条列表）
+  for (const sel of onWww) {
+    assert.ok(!/^(\.video-resource-list|\.video-resource-list__item|\.video-resource-card)$/.test(sel.trim()), '不该按通用容器类隐藏：' + sel);
+  }
+  // 4) 分类归属：只在「播放页广告」里，且各 1 条
+  assert.equal(watch.filter((r) => /##\.promo-banner\s*$/.test(r)).length, 1);
+  assert.equal(watch.filter((r) => /##\.video-resource-list:has\(\.promo-banner\)\s*$/.test(r)).length, 1);
+  for (const cat of ['feed', 'float']) {
+    assert.ok(!BF.ADBLOCK_RULES[cat].some((r) => r.includes('promo-banner')), cat + ' 不该包含 promo-banner 规则');
+  }
 });
 
 console.log(`\n==== 去广告版单元测试：PASS ${pass} / FAIL ${fail} ====`);

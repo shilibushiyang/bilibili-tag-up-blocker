@@ -103,8 +103,8 @@ async function main() {
   const zhLocale = JSON.parse(fs.readFileSync(path.join(EXT, '_locales', 'zh_CN', 'messages.json'), 'utf8'));
   const enLocale = JSON.parse(fs.readFileSync(path.join(EXT, '_locales', 'en', 'messages.json'), 'utf8'));
   check(
-    '去广告版 manifest：0.4.0 + 本地化（default_locale=zh_CN，中英文案齐全）+ storage/activeTab/scripting，不申请 host_permissions',
-    prodManifest.version === '0.4.0' &&
+    '去广告版 manifest：0.4.1 + 本地化（default_locale=zh_CN，中英文案齐全）+ storage/activeTab/scripting，不申请 host_permissions',
+    prodManifest.version === '0.4.1' &&
       prodManifest.default_locale === 'zh_CN' &&
       prodManifest.name === '__MSG_extensionName__' &&
       prodManifest.description === '__MSG_extensionDescription__' &&
@@ -242,9 +242,9 @@ async function main() {
     check('弹窗已隐藏「自定义规则」与「选取页面元素」整块界面，配置字段 customAdRules 仍保留为空串',
       initial.customUi === false && !/自定义规则|选取页面元素/.test(initial.allText) && initial.customAdRulesStored === '',
       { customUi: initial.customUi, stored: initial.customAdRulesStored });
-    check('版本 0.4.0 且具备 scripting 权限', initial.manifest.version === '0.4.0' && ['storage', 'activeTab', 'scripting'].every((p) => initial.manifest.permissions.includes(p)), { version: initial.manifest.version });
+    check('版本 0.4.1 且具备 scripting 权限', initial.manifest.version === '0.4.1' && ['storage', 'activeTab', 'scripting'].every((p) => initial.manifest.permissions.includes(p)), { version: initial.manifest.version });
     const brandText = await popup.evaluate(`(() => { const b = document.querySelector('.brand'); return b ? (b.innerText || '').replace(/\\s+/g, ' ').trim() : ''; })()`);
-    check('弹窗底部有「免费开源 · 禁止倒卖」声明与版本号', /免费开源/.test(brandText) && /禁止倒卖/.test(brandText) && brandText.includes('v0.4.0'), brandText);
+    check('弹窗底部有「免费开源 · 禁止倒卖」声明与版本号', /免费开源/.test(brandText) && /禁止倒卖/.test(brandText) && brandText.includes('v0.4.1'), brandText);
 
     await fitPopupHeight(popup);
     await popup.screenshot(path.join(OUT, 'popup-adblock-full.png'));
@@ -788,6 +788,33 @@ async function main() {
       };
     })()`);
     check('播放页右侧普通推荐卡片没有被误伤（DOM 逻辑与 CSS 规则都没有藏它）', rightReady > 0 && watchNormal.rightCards > 0 && watchNormal.rightHidden === 0 && watchNormal.rightCssHidden === 0, watchNormal);
+    // v0.4.1：视频下方推广横幅（.video-resource-list > .video-resource-list__item > a.promo-banner）
+    // 由内置 watch 规则整条隐藏（外层 .video-resource-list 带 margin:24px 0，只藏 a 会留下空白）；普通资源列表项不误伤
+    const promoCheck = await watch.evaluate(`(() => {
+      const styles = (document.getElementById('bfa-adblock-style') || {}).textContent || '';
+      const wrap = document.createElement('div');
+      wrap.id = 'bf-test-promo-list';
+      wrap.className = 'video-resource-list';
+      wrap.style.cssText = 'display:flex;margin:24px 0;';
+      wrap.innerHTML = '<div class="video-resource-list__item"><a href="https://www.huasheng.cn/studio/?jumpfrom=player" class="promo-banner" id="bf-test-promo-banner"><div class="video-resource-card"><div class="video-resource-card__title">花生Pro也能做同款</div></div></a></div>';
+      document.body.appendChild(wrap);
+      const control = document.createElement('div');
+      control.id = 'bf-test-resource-list-ctrl';
+      control.className = 'video-resource-list';
+      control.style.cssText = 'display:flex;margin:24px 0;';
+      control.innerHTML = '<div class="video-resource-list__item"><div class="video-resource-card">普通资源项</div></div>';
+      document.body.appendChild(control);
+      const r = {
+        wrapDisplay: getComputedStyle(wrap).display,
+        bannerDisplay: getComputedStyle(document.getElementById('bf-test-promo-banner')).display,
+        controlDisplay: getComputedStyle(control).display,
+        ruleInCss: styles.includes('.promo-banner { display: none !important; }') && styles.includes('.video-resource-list:has(.promo-banner) { display: none !important; }'),
+      };
+      wrap.remove();
+      control.remove();
+      return r;
+    })()`);
+    check('播放页视频下方推广横幅（.promo-banner）：内置 CSS 规则整条隐藏外层 .video-resource-list，普通资源列表项不误伤', promoCheck.ruleInCss && promoCheck.wrapDisplay === 'none' && promoCheck.bannerDisplay === 'none' && promoCheck.controlDisplay !== 'none', promoCheck);
     await sleep(600);
     await watch.screenshot(path.join(OUT, 'watch-adblock.png'));
 
@@ -797,7 +824,8 @@ async function main() {
       const r = await watch.evaluate(`(() => {
         const left = document.querySelectorAll('.bfa-hidden[data-bfa-ad-cat="watch"]').length;
         const slide = document.querySelector('#slide_ad');
-        return left === 0 && slide && !slide.classList.contains('bfa-hidden') ? { left, slideVisible: true } : null;
+        const styles = (document.getElementById('bfa-adblock-style') || {}).textContent || '';
+        return left === 0 && slide && !slide.classList.contains('bfa-hidden') && !styles.includes('.promo-banner') ? { left, slideVisible: true, promoRuleOff: true } : null;
       })()`);
       const homeFloat = await home.evaluate(`document.querySelectorAll('.bfa-hidden[data-bfa-ad-cat="float"]').length`);
       return r && homeFloat >= 1 ? Object.assign(r, { homeFloat }) : null;
@@ -805,7 +833,7 @@ async function main() {
     check('关闭「播放页广告」分类：播放页广告恢复显示，首页浮窗仍隐藏', !!watchRestored, watchRestored);
     await popup.evaluate(`document.getElementById('adsWatchToggle').click()`);
     const watchHiddenAgain = await waitFor(async () => {
-      return await watch.evaluate(`(() => { const s = document.querySelector('#slide_ad'); return s && s.classList.contains('bfa-hidden') && s.dataset.bfaAdCat === 'watch' ? { back: true } : null; })()`);
+      return await watch.evaluate(`(() => { const s = document.querySelector('#slide_ad'); const styles = (document.getElementById('bfa-adblock-style') || {}).textContent || ''; return s && s.classList.contains('bfa-hidden') && s.dataset.bfaAdCat === 'watch' && styles.includes('.video-resource-list:has(.promo-banner)') ? { back: true, promoRuleBack: true } : null; })()`);
     }, 6000, 350);
     check('重新打开「播放页广告」分类：播放页广告重新隐藏', !!watchHiddenAgain, watchHiddenAgain);
 
@@ -894,7 +922,7 @@ async function main() {
       if (h) { try { const r = await chrome.tabs.sendMessage(h.id, { type: 'bf:getStats' }); responded = !!(r && typeof r.total === 'number'); } catch (e) {} }
       return { version: m.version, hasHome: !!h, responded };
     })()`);
-    check('重载后：扩展已重新加载（v0.4.0），旧标签页里的旧内容脚本不再响应消息（确实需要弹窗补注入）', afterReloadInfo.version === '0.4.0' && afterReloadInfo.hasHome && afterReloadInfo.responded === false, afterReloadInfo);
+    check('重载后：扩展已重新加载（v0.4.1），旧标签页里的旧内容脚本不再响应消息（确实需要弹窗补注入）', afterReloadInfo.version === '0.4.1' && afterReloadInfo.hasHome && afterReloadInfo.responded === false, afterReloadInfo);
 
     // 4) 首页插一张合成广告卡（重载后页面没有有效内容脚本，它先保持可见）
     await home.evaluate(`(() => {
