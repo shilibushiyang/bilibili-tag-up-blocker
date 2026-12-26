@@ -28,7 +28,7 @@
 
 ## 安装
 
-**Microsoft Edge 加载项商店**：上架审核通过后在此补充商店链接（在商店搜索「B站标签与UP主屏蔽」或英文名「Bilibili Tag & UP Blocker」）。
+**Microsoft Edge 加载项商店**：<https://microsoftedge.microsoft.com/addons/detail/ienimieipfcgabdeadjfpgdingafinpg>（商店当前上架 v0.4.0；v0.4.1 更新已提交审核，通过后商店会自动更新）。
 
 **从 GitHub 安装（免商店）**
 
