@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>B站标签与UP主屏蔽·去广告版</title>
   <link rel="stylesheet" href="popup.css">
 </head>
@@ -10,18 +11,18 @@
   <div class="app">
     <header class="header">
       <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" xmlns="http://www.w3.org/2000/svg">
           <path d="M7.2 3.6 9.4 5.8h5.2l2.2-2.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
           <rect x="3" y="5.8" width="18" height="14.2" rx="3.4" stroke="currentColor" stroke-width="1.8"/>
           <path d="M8 12.9h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
       </div>
       <div class="header-text">
-        <h1>B站标签与UP主屏蔽·去广告版</h1>
+        <h1><span>B站标签与UP主屏蔽</span><span class="ver-tag">去广告版</span></h1>
         <p id="headerSub">本地隐藏 · 数据只保存在本机</p>
       </div>
       <button id="masterToggle" class="master-toggle" type="button" role="switch" aria-checked="true" aria-label="关闭整个插件" title="点击关闭插件">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
           <path d="M12 3.2v8.2"/>
           <path d="M7 6.2a7.7 7.7 0 1 0 10 0"/>
         </svg>
@@ -31,12 +32,14 @@
     <main class="main">
       <section class="panel" aria-labelledby="tagTitle">
         <div class="panel-head">
-          <h2 id="tagTitle">屏蔽标签</h2>
-          <span class="count" id="tagCount">0</span>
+          <div class="panel-head-left">
+            <h2 id="tagTitle">屏蔽标签</h2>
+            <span class="count" id="tagCount">0</span>
+          </div>
+          <span class="panel-tip">精确 · <code>/词/</code>模糊 · 点标签改</span>
         </div>
-        <p class="hint">默认精确匹配，<code>/关键词/</code> 可模糊或正则；点标签可改。</p>
         <div class="input-row">
-          <input id="tagInput" class="text-input" type="text" placeholder="输入标签，如：流水" maxlength="120" autocomplete="off" spellcheck="false" aria-label="输入要屏蔽的标签">
+          <input id="tagInput" class="text-input" type="text" placeholder="输入标签，如：流水" maxlength="120" autocomplete="off" spellcheck="false" aria-label="输入要屏蔽的标签" title="支持逗号 / 分号批量添加；/关键词/ 支持模糊或正则">
           <button id="tagAdd" class="add-btn" type="button">添加</button>
         </div>
         <p class="error" id="tagError" role="alert" hidden></p>
@@ -45,10 +48,12 @@
 
       <section class="panel" aria-labelledby="upTitle">
         <div class="panel-head">
-          <h2 id="upTitle">屏蔽 UP 主</h2>
-          <span class="count" id="upCount">0</span>
+          <div class="panel-head-left">
+            <h2 id="upTitle">屏蔽 UP 主</h2>
+            <span class="count" id="upCount">0</span>
+          </div>
+          <span class="panel-tip">名称 / UID / 空间链接</span>
         </div>
-        <p class="hint">这些 UP 主的视频全部隐藏；<br>支持名称、UID、空间链接，点标签可改。</p>
         <div class="input-row">
           <input id="upInput" class="text-input" type="text" placeholder="UP 主名称 / UID / 空间链接" maxlength="160" autocomplete="off" spellcheck="false" aria-label="输入要屏蔽的 UP 主">
           <button id="upAdd" class="add-btn" type="button">添加</button>
@@ -63,7 +68,7 @@
             <div class="incentive-title-row">
               <h2 id="promoTitle">屏蔽分区引流卡片</h2>
             </div>
-            <p class="hint">首页带「课堂」「综艺」「直播」<br>等角标的推荐卡片就隐藏。</p>
+            <p class="hint">首页带「课堂」「综艺」「直播」角标的推荐卡片</p>
           </div>
           <button id="promoToggle" class="switch" type="button" role="switch" aria-checked="false" aria-label="屏蔽分区引流卡片">
             <span class="switch-knob"></span>
@@ -77,7 +82,7 @@
             <div class="incentive-title-row">
               <h2 id="incTitle">屏蔽创作激励类视频</h2>
             </div>
-            <p class="hint">标签或活动名含「激励」「扶持计划」<br>「有奖」「征文」就隐藏。</p>
+            <p class="hint">含「激励」「扶持计划」「有奖」「征文」</p>
           </div>
           <button id="incentiveToggle" class="switch" type="button" role="switch" aria-checked="false" aria-label="屏蔽创作激励类视频">
             <span class="switch-knob"></span>
@@ -89,7 +94,7 @@
             <div class="incentive-title-row">
               <h2 id="topicTitle">蓝色话题活动也屏蔽</h2>
               <span class="demo-tag demo-topic" title="B站话题 / 活动标签长这样">
-                <svg class="demo-topic-icon" viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true">
+                <svg class="demo-topic-icon" viewBox="0 0 20 20" width="12" height="12" fill="none" aria-hidden="true">
                   <path d="M6.2 3.3 8 5.1h4l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
                   <rect x="2.4" y="5.1" width="15.2" height="11.9" rx="3.2" stroke="currentColor" stroke-width="1.6"/>
                   <path d="M8.3 8.1 7.7 13.9 M12.3 8.1 11.7 13.9 M6.6 9.9h6.8 M6.4 12.1h6.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
@@ -98,7 +103,7 @@
               </span>
               <span class="scope-note">范围较大</span>
             </div>
-            <p class="hint">蓝色 # 是投稿活动话题，名字不一定含「激励」；很多视频都带，开启后隐藏较多。</p>
+            <p class="hint">蓝色 # 投稿活动话题，开启后隐藏较多</p>
           </div>
           <button id="topicToggle" class="switch" type="button" role="switch" aria-checked="false" aria-label="屏蔽所有带蓝色话题标签的活动视频">
             <span class="switch-knob"></span>
@@ -111,8 +116,9 @@
           <div class="adblock-text">
             <div class="incentive-title-row">
               <h2 id="adblockTitle">广告拦截</h2>
+              <span class="ad-badge">50 条规则</span>
             </div>
-            <p class="hint">隐藏首页、搜索与播放页的广告卡片、<br>推广位和浮窗广告。</p>
+            <p class="hint">首页、搜索、播放页推广与浮窗</p>
           </div>
           <button id="adblockToggle" class="switch" type="button" role="switch" aria-checked="true" aria-label="广告拦截">
             <span class="switch-knob"></span>
@@ -123,7 +129,7 @@
           <div class="ad-sub-row">
             <div class="ad-sub-text">
               <span class="ad-sub-name">信息流广告</span>
-              <span class="ad-sub-hint">首页 / 搜索里的推广卡片</span>
+              <span class="ad-sub-hint">首页 / 搜索推广卡片</span>
             </div>
             <button id="adsFeedToggle" class="switch switch--sm" type="button" role="switch" aria-checked="true" aria-label="拦截信息流广告">
               <span class="switch-knob"></span>
@@ -132,7 +138,7 @@
           <div class="ad-sub-row">
             <div class="ad-sub-text">
               <span class="ad-sub-name">播放页广告</span>
-              <span class="ad-sub-hint">右侧推广卡、活动条与广告位</span>
+              <span class="ad-sub-hint">推广卡、活动条与横幅</span>
             </div>
             <button id="adsWatchToggle" class="switch switch--sm" type="button" role="switch" aria-checked="true" aria-label="拦截播放页广告">
               <span class="switch-knob"></span>
@@ -141,7 +147,7 @@
           <div class="ad-sub-row">
             <div class="ad-sub-text">
               <span class="ad-sub-name">浮窗广告</span>
-              <span class="ad-sub-hint">右下角「查看详情」等浮窗</span>
+              <span class="ad-sub-hint">右下角「查看详情」等</span>
             </div>
             <button id="adsFloatToggle" class="switch switch--sm" type="button" role="switch" aria-checked="true" aria-label="拦截浮窗广告">
               <span class="switch-knob"></span>
@@ -152,10 +158,20 @@
     </main>
 
     <footer class="footer">
-      <span class="stats" id="pageStats">正在读取本页…</span>
-      <button id="clearAll" class="clear-btn" type="button">清空全部</button>
+      <div class="footer-bar">
+        <span class="stats" id="pageStats" aria-live="polite">正在读取本页…</span>
+        <div class="footer-actions">
+          <button id="refreshStats" class="refresh-btn" type="button" title="立即重新扫描本页" aria-label="立即重新扫描本页">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 1 0-2.4 5.7"/>
+              <path d="M20 4v7h-7"/>
+            </svg>
+          </button>
+          <button id="clearAll" class="clear-btn" type="button">清空全部</button>
+        </div>
+      </div>
+      <p class="brand">免费开源 · 禁止倒卖或付费出售<span id="appVersion"></span></p>
     </footer>
-    <p class="brand">免费开源 · 禁止倒卖或付费出售<span id="appVersion"></span></p>
   </div>
 
   <script src="../core/rules.js"></script>

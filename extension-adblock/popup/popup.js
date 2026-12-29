@@ -1,5 +1,5 @@
 /*
- * B站标签与UP主屏蔽·去广告版 (bilibili-tag-up-blocker)
+ * B站标签与UP主屏蔽·去广告版 (bilibili-tag-up-blocker) —— 弹窗逻辑（本地优化构建）
  * Copyright (c) 2026 shilibushiyang
  * Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
  * Required Notice: Copyright (c) 2026 shilibushiyang
@@ -32,6 +32,7 @@
     topicToggle: $('topicToggle'),
     promoToggle: $('promoToggle'),
     pageStats: $('pageStats'),
+    refreshStats: $('refreshStats'),
     clearAll: $('clearAll'),
     appVersion: $('appVersion'),
   };
@@ -39,12 +40,15 @@
   let config = BF.normalizeConfig(null);
   let clearArmed = false;
   let clearTimer = 0;
-  let statsBusy = false;
+  let editing = null; // { kind: 'tag' | 'up', index: number } | null
+  let editingDraft = ''; // 切换开关 / 外部变更重绘时保留正在输入的修改草稿
+  let editingSel = null; // 重绘前后保留光标位置
 
   // ---------------------------------------------------------------------------
   // 小工具
   // ---------------------------------------------------------------------------
   function setError(node, message) {
+    if (!node) return;
     if (!message) {
       node.hidden = true;
       node.textContent = '';
@@ -55,15 +59,18 @@
   }
 
   function flashInvalid(input) {
+    if (!input) return;
     input.classList.remove('invalid');
     void input.offsetWidth;
     input.classList.add('invalid');
     setTimeout(() => input.classList.remove('invalid'), 700);
   }
 
-  /**
-   * 按逗号/分号/换行拆分批量输入；但 /.../flags 正则整体视为一条（正则里的逗号、斜杠不会被拆开）。
-   */
+  function isImeEnter(e) {
+    return e.isComposing || e.keyCode === 229 || e.which === 229;
+  }
+
+  /** 按逗号/分号/换行拆分批量输入；/.../flags 正则整体视为一条 */
   function splitInputs(raw) {
     const text = String(raw || '').trim();
     if (!text) return [];
@@ -82,7 +89,6 @@
         if (ch === '/') {
           let j = i + 1;
           while (j < text.length && /[imsu]/.test(text[j])) j += 1;
-          // 紧跟普通英文字母时，认为这是正则模式内部的斜杠，继续往后找闭合
           if (j < text.length && /[a-zA-Z]/.test(text[j])) {
             buf += ch;
             continue;
@@ -108,10 +114,8 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 渲染：药丸标签（点标签进入修改，× 变 ✓ 确认）
+  // 渲染：药丸标签（点标签进入修改，✓ 确认）
   // ---------------------------------------------------------------------------
-  let editing = null; // { kind: 'tag' | 'up', index: number } | null
-
   function errorNodeOf(kind) {
     return kind === 'tag' ? el.tagError : el.upError;
   }
@@ -127,11 +131,11 @@
   function fitChipInput(input) {
     const value = input.value || '';
     let width = 0;
-    for (const ch of value) width += ch.charCodeAt(0) > 255 ? 14 : 8;
-    input.style.width = Math.min(250, Math.max(64, width + 28)) + 'px';
+    for (const ch of value) width += ch.charCodeAt(0) > 255 ? 13 : 7.5;
+    input.style.width = Math.min(230, Math.max(58, width + 20)) + 'px';
   }
 
-  function buildEditChip(kind, raw, index) {
+  function buildEditChip(kind, raw, index, draft) {
     const chip = document.createElement('span');
     chip.className = 'chip chip--editing';
     chip.dataset.kind = kind;
@@ -140,7 +144,7 @@
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'chip-input';
-    input.value = raw;
+    input.value = typeof draft === 'string' ? draft : raw;
     input.maxLength = kind === 'tag' ? 120 : 160;
     input.autocomplete = 'off';
     input.spellcheck = false;
@@ -153,15 +157,16 @@
     confirm.textContent = '✓';
     confirm.title = '确认修改（回车）';
     confirm.setAttribute('aria-label', '确认修改');
-    // 阻止输入框失焦，保证点击 ✓ 时走 click 而不是被 blur 当成取消
     confirm.addEventListener('mousedown', (e) => e.preventDefault());
 
     input.addEventListener('input', () => {
+      editingDraft = input.value;
+      try { editingSel = [input.selectionStart, input.selectionEnd]; } catch (err) { editingSel = null; }
       fitChipInput(input);
       setError(errorNodeOf(kind), '');
     });
     input.addEventListener('keydown', (e) => {
-      if (e.isComposing) return;
+      if (isImeEnter(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         confirmEdit(kind, index);
@@ -171,8 +176,9 @@
       }
     });
     input.addEventListener('blur', () => {
-      // 延迟判断：焦点若还在同一个 chip 里（比如点到了 ✓）就不算取消
       setTimeout(() => {
+        // 因外部变更重绘而被替换下来的旧输入框：不算用户主动移开焦点，不能取消正在进行的草稿
+        if (!input.isConnected) return;
         if (!editing || editing.kind !== kind || editing.index !== index) return;
         if (chip.contains(document.activeElement)) return;
         cancelEdit();
@@ -185,7 +191,9 @@
   }
 
   function buildChip(kind, raw, index) {
-    if (editing && editing.kind === kind && editing.index === index) return buildEditChip(kind, raw, index);
+    if (editing && editing.kind === kind && editing.index === index) {
+      return buildEditChip(kind, raw, index, editingDraft);
+    }
 
     const chip = document.createElement('span');
     chip.className = 'chip';
@@ -217,6 +225,7 @@
     remove.type = 'button';
     remove.className = 'chip-remove';
     remove.textContent = '×';
+    remove.title = '移除 ' + raw;
     remove.setAttribute('aria-label', '移除 ' + raw);
     chip.appendChild(remove);
     return chip;
@@ -240,7 +249,9 @@
     setError(el.tagError, '');
     setError(el.upError, '');
     editing = { kind, index };
-    render();
+    editingDraft = list[index];
+    editingSel = null;
+    renderChipsOnly();
     focusEditingInput();
   }
 
@@ -248,8 +259,10 @@
     if (!editing) return;
     const kind = editing.kind;
     editing = null;
+    editingDraft = '';
+    editingSel = null;
     setError(errorNodeOf(kind), '');
-    render();
+    renderChipsOnly();
   }
 
   function confirmEdit(kind, index) {
@@ -258,7 +271,8 @@
     const input = document.querySelector('.chip--editing .chip-input');
     if (!input) {
       editing = null;
-      render();
+      editingDraft = '';
+      renderChipsOnly();
       return;
     }
     const rawInput = input.value;
@@ -276,7 +290,7 @@
       return;
     }
     if (newKey === keyOfItem(kind, list[index])) {
-      cancelEdit(); // 没改动：直接退出编辑
+      cancelEdit();
       return;
     }
     const duplicated = list.some((item, i) => i !== index && keyOfItem(kind, item) === newKey);
@@ -287,45 +301,128 @@
     }
     list[index] = store;
     editing = null;
+    editingDraft = '';
     setError(errorNodeOf(kind), '');
     persist();
   }
 
-  function render() {
+  function setSwitch(btn, on) {
+    const val = on ? 'true' : 'false';
+    if (btn.getAttribute('aria-checked') !== val) btn.setAttribute('aria-checked', val);
+  }
+
+  function renderSwitches() {
+    setSwitch(el.incentiveToggle, config.blockIncentive);
+    setSwitch(el.topicToggle, config.blockAllTopics);
+    setSwitch(el.promoToggle, config.blockPromo);
+    setSwitch(el.adblockToggle, config.adblock);
+    setSwitch(el.adsFeedToggle, config.adsFeed);
+    setSwitch(el.adsWatchToggle, config.adsWatch);
+    setSwitch(el.adsFloatToggle, config.adsFloat);
+    el.adsFeedToggle.disabled = !config.adblock;
+    el.adsWatchToggle.disabled = !config.adblock;
+    el.adsFloatToggle.disabled = !config.adblock;
+    el.adblockSubs.classList.toggle('is-off', !config.adblock);
+
+    const on = config.enabled !== false;
+    setSwitch(el.masterToggle, on);
+    el.masterToggle.setAttribute('aria-label', on ? '关闭整个插件' : '启用整个插件');
+    el.masterToggle.title = on ? '点击关闭插件' : '点击启用插件';
+    el.app.classList.toggle('is-off', !on);
+    const sub = on ? '本地隐藏 · 数据只保存在本机' : '插件已关闭 · 点右上角图标开启';
+    if (el.headerSub.textContent !== sub) el.headerSub.textContent = sub;
+  }
+
+  function renderChipsOnly() {
     renderChips(el.tagChips, 'tag', config.tags);
     renderChips(el.upChips, 'up', config.ups);
     el.tagCount.textContent = String(config.tags.length);
     el.tagCount.classList.toggle('is-zero', config.tags.length === 0);
     el.upCount.textContent = String(config.ups.length);
     el.upCount.classList.toggle('is-zero', config.ups.length === 0);
-    el.incentiveToggle.setAttribute('aria-checked', config.blockIncentive ? 'true' : 'false');
-    el.topicToggle.setAttribute('aria-checked', config.blockAllTopics ? 'true' : 'false');
-    el.promoToggle.setAttribute('aria-checked', config.blockPromo ? 'true' : 'false');
-    el.adblockToggle.setAttribute('aria-checked', config.adblock ? 'true' : 'false');
-    el.adsFeedToggle.setAttribute('aria-checked', config.adsFeed ? 'true' : 'false');
-    el.adsWatchToggle.setAttribute('aria-checked', config.adsWatch ? 'true' : 'false');
-    el.adsFloatToggle.setAttribute('aria-checked', config.adsFloat ? 'true' : 'false');
-    el.adblockSubs.classList.toggle('is-off', !config.adblock);
-    // 总开关（右上角电源图标）：关闭后整插件不生效，下面面板置灰不可操作
-    const on = config.enabled !== false;
-    el.masterToggle.setAttribute('aria-checked', on ? 'true' : 'false');
-    el.masterToggle.setAttribute('aria-label', on ? '关闭整个插件' : '启用整个插件');
-    el.masterToggle.title = on ? '点击关闭插件' : '点击启用插件';
-    el.app.classList.toggle('is-off', !on);
-    el.headerSub.textContent = on ? '本地隐藏 · 数据只保存在本机' : '插件已关闭 · 点右上角图标开启';
+    if (editing) {
+      const activeInput = document.querySelector('.chip--editing .chip-input');
+      if (activeInput && document.activeElement !== activeInput) {
+        try {
+          activeInput.focus({ preventScroll: true });
+          if (editingSel) activeInput.setSelectionRange(editingSel[0], editingSel[1]);
+        } catch (err) { /* ignore */ }
+      }
+    }
+  }
+
+  function render() {
+    renderChipsOnly();
+    renderSwitches();
   }
 
   // ---------------------------------------------------------------------------
-  // 保存
+  // 保存：乐观 UI（点击同步改状态）+ 串行队列（合并连续点击，防旧快照覆盖新开关）+ 自己的回声不重复重绘
   // ---------------------------------------------------------------------------
-  async function persist() {
-    try {
-      config = await BF.saveConfig(config);
-    } catch (err) {
-      setError(el.tagError, '保存失败，请重试');
-    }
+  const ownWriteCounts = new Map();
+  let saveItems = [];
+  let saveRunning = false;
+  let lastSavedJson = JSON.stringify(config);
+
+  function rememberOwnWrite(json) {
+    ownWriteCounts.set(json, (ownWriteCounts.get(json) || 0) + 1);
+  }
+
+  function takeOwnWrite(json) {
+    const n = ownWriteCounts.get(json) || 0;
+    if (n <= 0) return false;
+    if (n === 1) ownWriteCounts.delete(json);
+    else ownWriteCounts.set(json, n - 1);
+    return true;
+  }
+
+  function persist() {
+    const snapshot = BF.normalizeConfig(config);
+    config = snapshot;
     render();
-    setTimeout(refreshStats, 450);
+
+    return new Promise((resolve) => {
+      saveItems.push({ snapshot, resolve });
+      drainSaves();
+    });
+  }
+
+  async function drainSaves() {
+    if (saveRunning) return;
+    saveRunning = true;
+    try {
+      while (saveItems.length) {
+        // 把连续排队的保存合并成最新一份快照（快照来自完整最新 config，包含前面所有修改）
+        const batch = saveItems.splice(0, saveItems.length);
+        const snap = batch[batch.length - 1].snapshot;
+        const json = JSON.stringify(snap);
+        rememberOwnWrite(json);
+        try {
+          await chrome.storage.local.set({ [BF.CONFIG_KEY]: snap });
+          lastSavedJson = json;
+          for (const item of batch) item.resolve(snap);
+        } catch (err) {
+          const idx = ownWriteCounts.get(json) || 0;
+          if (idx <= 1) ownWriteCounts.delete(json);
+          else ownWriteCounts.set(json, idx - 1);
+          setError(el.tagError, '保存失败，请重试');
+          for (const item of batch) item.resolve(config);
+        }
+      }
+      // 队列清空后对齐一次真实存储值（兼容保存期间刚好发生的外部写入）
+      try {
+        const fresh = BF.normalizeConfig(await BF.loadConfig());
+        const fj = JSON.stringify(fresh);
+        if (!saveItems.length && fj !== lastSavedJson && fj !== JSON.stringify(config)) {
+          config = fresh;
+          lastSavedJson = fj;
+          render();
+        }
+      } catch (err) { /* ignore */ }
+    } finally {
+      saveRunning = false;
+      if (saveItems.length) drainSaves();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -345,19 +442,10 @@
 
     for (const part of parts) {
       const parsed = BF.parseTagInput(part);
-      if (!parsed.ok) {
-        errors.push(parsed.error);
-        continue;
-      }
+      if (!parsed.ok) { errors.push(parsed.error); continue; }
       const key = BF.tagKey(parsed.raw);
-      if (!key) {
-        errors.push('无法识别：' + part);
-        continue;
-      }
-      if (existing.has(key)) {
-        duplicate = true;
-        continue;
-      }
+      if (!key) { errors.push('无法识别：' + part); continue; }
+      if (existing.has(key)) { duplicate = true; continue; }
       existing.add(key);
       config.tags.push(parsed.raw);
       added += 1;
@@ -392,20 +480,11 @@
 
     for (const part of parts) {
       const parsed = BF.parseUpInput(part);
-      if (!parsed.ok) {
-        errors.push(parsed.error);
-        continue;
-      }
+      if (!parsed.ok) { errors.push(parsed.error); continue; }
       const store = parsed.kind === 'uid' ? parsed.value : parsed.raw;
       const key = BF.upKey(store);
-      if (!key) {
-        errors.push('无法识别：' + part);
-        continue;
-      }
-      if (existing.has(key)) {
-        duplicate = true;
-        continue;
-      }
+      if (!key) { errors.push('无法识别：' + part); continue; }
+      if (existing.has(key)) { duplicate = true; continue; }
       existing.add(key);
       config.ups.push(store);
       added += 1;
@@ -429,8 +508,9 @@
   function removeAt(kind, index) {
     const list = listOf(kind);
     if (!Number.isInteger(index) || index < 0 || index >= list.length) return;
-    if (editing && editing.kind === kind) editing = null; // 下标会变，先退出编辑
+    if (editing && editing.kind === kind) { editing = null; editingDraft = ''; }
     list.splice(index, 1);
+    setError(errorNodeOf(kind), '');
     persist();
   }
 
@@ -454,6 +534,7 @@
     }
     resetClear();
     editing = null;
+    editingDraft = '';
     config.tags = [];
     config.ups = [];
     config.blockIncentive = false;
@@ -467,38 +548,48 @@
     setError(el.tagError, '');
     setError(el.upError, '');
     await persist();
+    scheduleStatsRefresh(150);
   }
 
   // ---------------------------------------------------------------------------
-  // 本页统计（当前页还没注入内容脚本时，自动补注入，不用手动刷新）
+  // 本页统计（首次响应已是最新扫描值；未注入页面自动补注入，无需手动刷新）
   // ---------------------------------------------------------------------------
   const CONTENT_FILES = ['core/rules.js', 'core/adfilters.js', 'core/adblock-rules.js', 'core/config.js', 'core/selectors.js', 'content/content.js'];
   const CONTENT_CSS = ['content/content.css'];
   const BILI_URL_RE = /^https:\/\/(www|search|space|t)\.bilibili\.com\//;
   const INJECT_RETRIES = 6;
-  const INJECT_RETRY_DELAY = 160;
+  const INJECT_RETRY_DELAY = 140;
+
+  let statsTimer = 0;
+  let statsReqSeq = 0;
+  let lastActiveTabId = null;
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function requestStats(tabId) {
+  function scheduleStatsRefresh(delay) {
+    clearTimeout(statsTimer);
+    statsTimer = setTimeout(() => {
+      statsTimer = 0;
+      refreshStats(false);
+    }, typeof delay === 'number' ? delay : 200);
+  }
+
+  async function requestStats(tabId, forceRescan) {
     try {
-      const res = await chrome.tabs.sendMessage(tabId, { type: 'bf:getStats' });
+      const res = await chrome.tabs.sendMessage(tabId, { type: forceRescan ? 'bf:rescan' : 'bf:getStats' });
       return res && typeof res.total === 'number' ? res : null;
     } catch (err) {
       return null;
     }
   }
 
-  /** 把核心逻辑和内容脚本补注入到已打开的 B 站页面（内容脚本自带防重复守卫）。 */
   async function injectContent(tabId) {
     if (!chrome.scripting || !chrome.scripting.executeScript) return false;
     try {
       await chrome.scripting.insertCSS({ target: { tabId }, files: CONTENT_CSS });
-    } catch (err) {
-      /* 样式已注入过或其他原因，忽略，继续注入脚本 */
-    }
+    } catch (err) { /* 已注入过则忽略 */ }
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: CONTENT_FILES });
       return true;
@@ -527,44 +618,48 @@
     } else {
       text = '本页暂无命中（共 ' + total + ' 个视频）';
     }
-    el.pageStats.textContent = text;
+    if (el.pageStats.textContent !== text) el.pageStats.textContent = text;
   }
 
-  async function refreshStats() {
-    if (statsBusy) return;
+  async function refreshStats(forceRescan) {
+    // 先递增请求序号：即使本次因总开关关闭而立即返回，也必须让此前在途的异步统计失效，防止旧结果回写覆盖
+    const seq = ++statsReqSeq;
     if (config.enabled === false) {
       el.pageStats.textContent = '插件已关闭，本页不生效';
       return;
     }
-    statsBusy = true;
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (seq !== statsReqSeq) return;
+      if (config.enabled === false) {
+        el.pageStats.textContent = '插件已关闭，本页不生效';
+        return;
+      }
       const tab = tabs && tabs[0];
       const url = (tab && tab.url) || '';
       if (!tab || !BILI_URL_RE.test(url)) {
+        lastActiveTabId = tab ? tab.id : null;
         el.pageStats.textContent = '打开 B 站页面后生效';
         return;
       }
-      let res = await requestStats(tab.id);
+      lastActiveTabId = tab.id;
+      let res = await requestStats(tab.id, forceRescan);
       if (!res) {
-        // 页面是在扩展安装 / 重载之前打开的：主动补注入，立刻生效，无需刷新
         const injected = await injectContent(tab.id);
         if (injected) {
           for (let i = 0; i < INJECT_RETRIES && !res; i += 1) {
             await sleep(INJECT_RETRY_DELAY);
-            res = await requestStats(tab.id);
+            if (seq !== statsReqSeq) return;
+            res = await requestStats(tab.id, false);
           }
         }
       }
-      if (res) {
-        showStats(res);
-      } else {
-        el.pageStats.textContent = '刷新当前页面后生效';
-      }
+      if (seq !== statsReqSeq) return;
+      if (config.enabled === false) { el.pageStats.textContent = '插件已关闭，本页不生效'; return; }
+      if (res) showStats(res);
+      else el.pageStats.textContent = '刷新当前页面后生效';
     } catch (err) {
-      el.pageStats.textContent = '打开 B 站页面后生效';
-    } finally {
-      statsBusy = false;
+      if (seq === statsReqSeq) el.pageStats.textContent = config.enabled === false ? '插件已关闭，本页不生效' : '打开 B 站页面后生效';
     }
   }
 
@@ -574,16 +669,10 @@
   el.tagAdd.addEventListener('click', addTags);
   el.upAdd.addEventListener('click', addUps);
   el.tagInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault();
-      addTags();
-    }
+    if (e.key === 'Enter' && !isImeEnter(e)) { e.preventDefault(); addTags(); }
   });
   el.upInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault();
-      addUps();
-    }
+    if (e.key === 'Enter' && !isImeEnter(e)) { e.preventDefault(); addUps(); }
   });
   el.tagInput.addEventListener('input', () => setError(el.tagError, ''));
   el.upInput.addEventListener('input', () => setError(el.upError, ''));
@@ -592,14 +681,8 @@
     const chip = e.target.closest('.chip');
     if (!chip) return;
     const index = Number(chip.dataset.index);
-    if (e.target.closest('.chip-remove')) {
-      removeAt(kind, index);
-      return;
-    }
-    if (e.target.closest('.chip-confirm')) {
-      confirmEdit(kind, index);
-      return;
-    }
+    if (e.target.closest('.chip-remove')) { removeAt(kind, index); return; }
+    if (e.target.closest('.chip-confirm')) { confirmEdit(kind, index); return; }
     if (e.target.closest('.chip-text')) {
       if (editing && editing.kind === kind && editing.index === index) return;
       startEdit(kind, index);
@@ -608,79 +691,101 @@
   el.tagChips.addEventListener('click', (e) => onChipsClick('tag', e));
   el.upChips.addEventListener('click', (e) => onChipsClick('up', e));
 
-  el.incentiveToggle.addEventListener('click', () => {
-    config.blockIncentive = !config.blockIncentive;
-    persist();
-  });
+  function bindSwitch(btn, fn) {
+    btn.addEventListener('click', () => {
+      fn();
+      persist();
+      scheduleStatsRefresh(240);
+    });
+  }
 
-  el.topicToggle.addEventListener('click', () => {
-    config.blockAllTopics = !config.blockAllTopics;
-    persist();
-  });
-
-  el.promoToggle.addEventListener('click', () => {
-    config.blockPromo = !config.blockPromo;
-    persist();
-  });
-
-  el.masterToggle.addEventListener('click', () => {
-    // 开着 → 关；关着 → 开（其余开关 / 规则原样保留，重新开启后照旧生效）
-    config.enabled = config.enabled === false;
-    persist();
-  });
-
-  el.adblockToggle.addEventListener('click', () => {
-    config.adblock = !config.adblock;
-    persist();
-  });
-
-  el.adsFeedToggle.addEventListener('click', () => {
-    config.adsFeed = !config.adsFeed;
-    persist();
-  });
-
-  el.adsWatchToggle.addEventListener('click', () => {
-    config.adsWatch = !config.adsWatch;
-    persist();
-  });
-
-  el.adsFloatToggle.addEventListener('click', () => {
-    config.adsFloat = !config.adsFloat;
-    persist();
-  });
+  bindSwitch(el.incentiveToggle, () => { config.blockIncentive = !config.blockIncentive; });
+  bindSwitch(el.topicToggle, () => { config.blockAllTopics = !config.blockAllTopics; });
+  bindSwitch(el.promoToggle, () => { config.blockPromo = !config.blockPromo; });
+  bindSwitch(el.masterToggle, () => { config.enabled = config.enabled === false; });
+  bindSwitch(el.adblockToggle, () => { config.adblock = !config.adblock; });
+  bindSwitch(el.adsFeedToggle, () => { config.adsFeed = !config.adsFeed; });
+  bindSwitch(el.adsWatchToggle, () => { config.adsWatch = !config.adsWatch; });
+  bindSwitch(el.adsFloatToggle, () => { config.adsFloat = !config.adsFloat; });
 
   el.clearAll.addEventListener('click', onClearClick);
-
-  // 注：v0.3.1 起弹窗不再显示「自定义规则」与「选取页面元素」界面；
-  // 相关能力保留在底层（配置字段 config.customAdRules、core/adfilters.js、内容脚本里的拾取器 bf:pickerStart），
-  // 需要时可通过 storage 写入规则或给内容脚本发 bf:pickerStart 启用。
+  if (el.refreshStats) {
+    el.refreshStats.addEventListener('click', () => {
+      el.refreshStats.classList.add('is-loading');
+      Promise.resolve(refreshStats(true)).finally(() => {
+        setTimeout(() => el.refreshStats.classList.remove('is-loading'), 180);
+      });
+    });
+  }
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' || !changes[BF.CONFIG_KEY]) return;
-      config = BF.normalizeConfig(changes[BF.CONFIG_KEY].newValue);
-      render();
-      setTimeout(refreshStats, 400);
+      const raw = changes[BF.CONFIG_KEY].newValue;
+      const json = JSON.stringify(raw);
+      if (takeOwnWrite(json)) return; // 自己刚写入的回声：本地已经渲染过，不重复重绘药丸
+
+      const next = BF.normalizeConfig(raw);
+      const prevTags = JSON.stringify(config.tags);
+      const prevUps = JSON.stringify(config.ups);
+      config = next;
+      lastSavedJson = json;
+      if (editing && ((editing.kind === 'tag' && prevTags !== JSON.stringify(next.tags)) || (editing.kind === 'up' && prevUps !== JSON.stringify(next.ups)))) {
+        // 外部改动了正在编辑的同一列表：退出编辑避免写错位置
+        editing = null;
+        editingDraft = '';
+        render();
+      } else {
+        // 开关状态立即同步；若药丸列表未变则保留正在编辑的输入框焦点
+        if (prevTags !== JSON.stringify(next.tags) || prevUps !== JSON.stringify(next.ups)) renderChipsOnly();
+        renderSwitches();
+      }
+      scheduleStatsRefresh(200);
     });
-  } catch (err) {
-    /* ignore */
-  }
+  } catch (err) { /* ignore */ }
+
+  try {
+    if (chrome.tabs && chrome.tabs.onActivated) {
+      chrome.tabs.onActivated.addListener((info) => {
+        if (!info || info.tabId === lastActiveTabId) return;
+        lastActiveTabId = info.tabId;
+        scheduleStatsRefresh(80);
+      });
+    }
+    if (chrome.tabs && chrome.tabs.onUpdated) {
+      chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+        if (tabId !== lastActiveTabId) return;
+        if (changeInfo && (changeInfo.status === 'complete' || changeInfo.url)) scheduleStatsRefresh(150);
+      });
+    }
+  } catch (err) { /* ignore */ }
 
   // ---------------------------------------------------------------------------
-  // 启动
+  // 启动：先用默认配置同步画首屏（不等 storage 往返），拿到配置后再精确渲染
   // ---------------------------------------------------------------------------
+  render();
+  try {
+    if (el.appVersion) el.appVersion.textContent = ' · v' + chrome.runtime.getManifest().version;
+  } catch (err) { /* ignore */ }
+  refreshStats(false);
+
   (async function init() {
+    let fresh = null;
     try {
-      config = await BF.loadConfig();
+      fresh = await BF.loadConfig();
     } catch (err) {
-      config = BF.normalizeConfig(null);
+      fresh = BF.normalizeConfig(null);
     }
-    try {
-      if (el.appVersion) el.appVersion.textContent = ' · v' + chrome.runtime.getManifest().version;
-    } catch (err) {
-      /* ignore */
+    if (!saveRunning && !saveItems.length) {
+      config = fresh;
+      lastSavedJson = JSON.stringify(config);
+      render();
+      // 把规范化后的完整配置落盘，保证其它页面 / 后续启动读取 storage 时字段齐全（含 customAdRules 等）
+      try {
+        const saved = await BF.saveConfig(config);
+        if (!saveItems.length) lastSavedJson = JSON.stringify(saved);
+      } catch (err) { /* ignore */ }
     }
-    render();
-    refreshStats();
+    refreshStats(false);
   })();
 })();

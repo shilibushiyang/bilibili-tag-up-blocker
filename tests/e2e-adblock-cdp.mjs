@@ -8,16 +8,17 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const EXT = path.join(ROOT, 'extension-adblock');
-const OUT = path.join(__dirname, 'artifacts');
+const EXT = process.env.BF_E2E_EXT ? path.resolve(process.env.BF_E2E_EXT) : path.join(ROOT, 'extension-adblock');
+const OUT = process.env.BF_E2E_OUT ? path.resolve(process.env.BF_E2E_OUT) : path.join(__dirname, 'artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 
-const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const PORT = 9334;
+const EDGE = process.env.BF_E2E_EDGE || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const PORT = Number(process.env.BF_E2E_PORT || 9334);
 const EXT_NAME = 'B站标签与UP主屏蔽·去广告版';
 const EXT_NAMES = [EXT_NAME, 'Bilibili Tag & UP Blocker · Ad-Free']; // manifest 本地化后的显示名（中文 / 英文）
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const liveCdps = new Set();
 const log = (...a) => console.log(...a);
 let passCount = 0;
 let failCount = 0;
@@ -40,6 +41,7 @@ class CDP {
     this.id = 0;
     this.pending = new Map();
     this.consoleLogs = [];
+    liveCdps.add(this);
   }
   async open() {
     await new Promise((resolve, reject) => {
@@ -79,7 +81,7 @@ class CDP {
     fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
     return file;
   }
-  close() { try { this.ws.close(); } catch {} }
+  close() { liveCdps.delete(this); try { this.ws.close(); } catch {} }
 }
 
 async function httpJson(url, method = 'GET') {
@@ -103,8 +105,8 @@ async function main() {
   const zhLocale = JSON.parse(fs.readFileSync(path.join(EXT, '_locales', 'zh_CN', 'messages.json'), 'utf8'));
   const enLocale = JSON.parse(fs.readFileSync(path.join(EXT, '_locales', 'en', 'messages.json'), 'utf8'));
   check(
-    '去广告版 manifest：0.4.1 + 本地化（default_locale=zh_CN，中英文案齐全）+ storage/activeTab/scripting，不申请 host_permissions',
-    prodManifest.version === '0.4.1' &&
+    '去广告版 manifest：0.4.2 + 本地化（default_locale=zh_CN，中英文案齐全）+ storage/activeTab/scripting，不申请 host_permissions',
+    prodManifest.version === '0.4.2' &&
       prodManifest.default_locale === 'zh_CN' &&
       prodManifest.name === '__MSG_extensionName__' &&
       prodManifest.description === '__MSG_extensionDescription__' &&
@@ -242,9 +244,9 @@ async function main() {
     check('弹窗已隐藏「自定义规则」与「选取页面元素」整块界面，配置字段 customAdRules 仍保留为空串',
       initial.customUi === false && !/自定义规则|选取页面元素/.test(initial.allText) && initial.customAdRulesStored === '',
       { customUi: initial.customUi, stored: initial.customAdRulesStored });
-    check('版本 0.4.1 且具备 scripting 权限', initial.manifest.version === '0.4.1' && ['storage', 'activeTab', 'scripting'].every((p) => initial.manifest.permissions.includes(p)), { version: initial.manifest.version });
+    check('版本 0.4.2 且具备 scripting 权限', initial.manifest.version === '0.4.2' && ['storage', 'activeTab', 'scripting'].every((p) => initial.manifest.permissions.includes(p)), { version: initial.manifest.version });
     const brandText = await popup.evaluate(`(() => { const b = document.querySelector('.brand'); return b ? (b.innerText || '').replace(/\\s+/g, ' ').trim() : ''; })()`);
-    check('弹窗底部有「免费开源 · 禁止倒卖」声明与版本号', /免费开源/.test(brandText) && /禁止倒卖/.test(brandText) && brandText.includes('v0.4.1'), brandText);
+    check('弹窗底部有「免费开源 · 禁止倒卖」声明与版本号', /免费开源/.test(brandText) && /禁止倒卖/.test(brandText) && brandText.includes('v0.4.2'), brandText);
 
     await fitPopupHeight(popup);
     await popup.screenshot(path.join(OUT, 'popup-adblock-full.png'));
@@ -922,7 +924,7 @@ async function main() {
       if (h) { try { const r = await chrome.tabs.sendMessage(h.id, { type: 'bf:getStats' }); responded = !!(r && typeof r.total === 'number'); } catch (e) {} }
       return { version: m.version, hasHome: !!h, responded };
     })()`);
-    check('重载后：扩展已重新加载（v0.4.1），旧标签页里的旧内容脚本不再响应消息（确实需要弹窗补注入）', afterReloadInfo.version === '0.4.1' && afterReloadInfo.hasHome && afterReloadInfo.responded === false, afterReloadInfo);
+    check('重载后：扩展已重新加载（v0.4.2），旧标签页里的旧内容脚本不再响应消息（确实需要弹窗补注入）', afterReloadInfo.version === '0.4.2' && afterReloadInfo.hasHome && afterReloadInfo.responded === false, afterReloadInfo);
 
     // 4) 首页插一张合成广告卡（重载后页面没有有效内容脚本，它先保持可见）
     await home.evaluate(`(() => {
@@ -982,13 +984,30 @@ async function main() {
     }
 
     log(`\n==== 结果：PASS ${passCount} / FAIL ${failCount} ====`);
-    if (failCount > 0) process.exitCode = 1;
   } finally {
+    for (const c of [...liveCdps]) c.close();
+    // Edge 启动器进程会先退出，真实浏览器由 Browser.close 关闭，确保不残留后台进程与 WebSocket 句柄
+    try {
+      const v = await httpJson(`http://127.0.0.1:${PORT}/json/version`);
+      if (v && v.webSocketDebuggerUrl) {
+        const bws = new WebSocket(v.webSocketDebuggerUrl);
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 1500);
+          bws.onopen = () => { bws.send(JSON.stringify({ id: 1, method: 'Browser.close' })); };
+          bws.onclose = () => { clearTimeout(t); resolve(); };
+          bws.onerror = () => { clearTimeout(t); resolve(); };
+        });
+      }
+    } catch {}
     try { proc.kill(); } catch {}
     await sleep(800);
-    try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+    for (let i = 0; i < 3; i++) {
+      try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(400); }
+    }
     try { fs.rmSync(TEST_EXT, { recursive: true, force: true }); } catch {}
   }
 }
 
-main().catch((err) => { console.error('E2E-ADBLOCK ERROR:', err); process.exitCode = 2; });
+main()
+  .then(() => { process.exit(failCount > 0 ? 1 : 0); })
+  .catch((err) => { console.error('E2E-ADBLOCK ERROR:', err); process.exit(2); });

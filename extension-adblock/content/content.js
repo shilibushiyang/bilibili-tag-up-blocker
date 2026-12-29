@@ -1,12 +1,12 @@
 /*
- * B站标签与UP主屏蔽·去广告版 (bilibili-tag-up-blocker)
+ * B站标签与UP主屏蔽·去广告版 (bilibili-tag-up-blocker) —— 内容脚本（本地优化构建）
  * Copyright (c) 2026 shilibushiyang
  * Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
  * Required Notice: Copyright (c) 2026 shilibushiyang
  */
 /**
- * 内容脚本（隔离世界）：DOM 兜底层 + 按需标签查询 + 播放页拦截提示。
- * 依赖：core/rules.js、core/config.js、core/selectors.js（按 manifest 顺序先加载）
+ * 内容脚本（隔离世界）：启动即注入广告外观规则 + DOM 兜底层 + 按需标签查询 + 播放页拦截提示 + 开关可见反馈。
+ * 依赖：core/rules.js、core/adfilters.js、core/adblock-rules.js、core/config.js、core/selectors.js（按 manifest 顺序先加载）
  */
 (function () {
   'use strict';
@@ -19,8 +19,7 @@
 
   // 扩展被重新加载 / 停用再启用后，老页面里的旧内容脚本会变成「孤儿」：
   // chrome.runtime 对象还在，但 chrome.runtime.id 变成 undefined，storage 事件也不会再送来；
-  // 可它的定时器 / 观察者还活着，仍按过期配置改 DOM —— 会把新注入实例隐藏的广告又还原掉
-  // （表现为：重载插件后再开总开关，广告拦截失效，刷新标签页才好）。
+  // 可它的定时器 / 观察者还活着，仍按过期配置改 DOM —— 会把新注入实例隐藏的广告又还原掉。
   // 所以每个入口先确认「我还在不在」：不在了就立刻停手，不再碰页面。
   let retired = false;
   function isContextAlive() {
@@ -40,15 +39,51 @@
   let scanning = false;
   let scanTimer = 0;
   let scanCount = 0;
+  let lastScanAt = 0;
   let lastHref = location.href;
+  let configEpoch = 1;
+  let currentRulesSig = '';
+  let lastSentStatsKey = '';
+  let domDirty = false; // 页面当前是否存在本插件做过的隐藏 / 注入（关闭状态下已还原则无需反复查询 DOM）
+  let needsFullRestore = false; // 配置切换或补注入接管后需要做一次完整兜底还原
+  let hasScannedOnce = false;
   const stats = { blocked: 0, total: 0, ads: 0 };
+  const PERF = { qsaCalls: 0, scanMsTotal: 0, lastScanMs: 0, scanMsMax: 0, lastCssCountMs: 0 };
+
+  function qsaAll(sel, root) {
+    PERF.qsaCalls += 1;
+    try { return Array.from((root || document).querySelectorAll(sel)); } catch (err) { return []; }
+  }
+
+  function rulesSignature(cfg) {
+    return JSON.stringify([
+      cfg.enabled !== false,
+      cfg.tags, cfg.ups,
+      !!cfg.blockIncentive, !!cfg.blockAllTopics, !!cfg.blockPromo,
+      !!cfg.adblock, !!cfg.adsFeed, !!cfg.adsWatch, !!cfg.adsFloat,
+      String(cfg.customAdRules || ''),
+    ]);
+  }
+
+  function hasVideoRules() {
+    return compiled.tagRules.length > 0 || compiled.upRules.length > 0 || compiled.blockIncentive || compiled.blockAllTopics || compiled.blockPromo;
+  }
+
+  function hasAdWork() {
+    if (!compiled.adblock) return false;
+    return !!(compiled.adsFeed || compiled.adsWatch || compiled.adsFloat || String(config.customAdRules || '').trim());
+  }
+
+  function hasAnyWork() {
+    return config.enabled !== false && (hasVideoRules() || hasAdWork());
+  }
 
   // ---------------------------------------------------------------------------
-  // 标签查询服务：缓存 + 并发 2 + 160ms 间隔 + 风控熔断
+  // 标签查询服务：懒加载缓存（无标签规则时不读标签缓存）+ 防并发重复 + 单定时器队列 + 160ms 间隔防风控 + 熔断
   // ---------------------------------------------------------------------------
   const tagService = (function () {
-    const cache = new Map(); // bvid -> {ts, tags, topics}；topics = 蓝色「话题/活动」标签名
-    const failedUntil = new Map(); // bvid -> timestamp
+    const cache = new Map(); // bvid -> {ts, tags, topics}
+    const failedUntil = new Map();
     const pending = new Map(); // bvid -> [cb]
     const queue = [];
     let active = 0;
@@ -56,13 +91,17 @@
     let pauseUntil = 0;
     let riskCount = 0;
     let loaded = false;
+    let initPromise = null;
     let persistTimer = 0;
+    let pumpTimer = 0;
+    let stopped = false;
+    let cacheDirty = false;
+    let cacheVersion = 0;
     const MAX_ACTIVE = 2;
-    const GAP_MS = 160;
+    const GAP_MS = 160; // 保持对 B 站接口友好的请求间隔，不为了速度牺牲账号安全
 
     const strList = (value) => (Array.isArray(value) ? value.filter((t) => typeof t === 'string') : []);
 
-    /** 兼容旧缓存 [ts, tags] 与新缓存 [ts, tags, topics] */
     function readEntry(value) {
       if (Array.isArray(value)) {
         return { ts: Number(value[0]) || 0, tags: strList(value[1]), topics: strList(value[2]) };
@@ -73,46 +112,87 @@
       return null;
     }
 
-    async function init() {
-      if (loaded) return;
-      loaded = true;
-      try {
-        const result = await chrome.storage.local.get(BF.CACHE_KEY);
-        const obj = result[BF.CACHE_KEY] || {};
-        for (const [bvid, value] of Object.entries(obj)) {
-          const entry = readEntry(value);
-          if (!entry) continue;
-          if (Date.now() - entry.ts < TAG_TTL) cache.set(bvid, entry);
+    /** 首次真正需要标签时才读缓存，且全页面只读一次；request 会等它完成再查缓存，避免热缓存未读完就发接口 */
+    function init() {
+      if (loaded) return Promise.resolve();
+      if (initPromise) return initPromise;
+      initPromise = (async () => {
+        try {
+          const result = await chrome.storage.local.get(BF.CACHE_KEY);
+          if (stopped) return;
+          const obj = result[BF.CACHE_KEY] || {};
+          const now = Date.now();
+          for (const [bvid, value] of Object.entries(obj)) {
+            const entry = readEntry(value);
+            if (!entry || now - entry.ts >= TAG_TTL) continue;
+            cache.set(bvid, entry);
+          }
+          cacheVersion += 1;
+        } catch (err) {
+          /* ignore */
+        } finally {
+          loaded = true;
         }
-      } catch (err) {
-        /* ignore */
-      }
+      })();
+      return initPromise;
+    }
+
+    /** 把缓存立即写入本地存储（页面隐藏/跳转/关闭前也会调用，避免最后一批刚查到的标签丢失） */
+    function flushPersist() {
+      if (!cacheDirty) return;
+      cacheDirty = false;
+      try {
+        if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return;
+        const entries = [...cache.entries()].sort((a, b) => b[1].ts - a[1].ts).slice(0, CACHE_MAX);
+        const obj = {};
+        for (const [bvid, entry] of entries) obj[bvid] = [entry.ts, entry.tags, entry.topics];
+        const p = chrome.storage.local.set({ [BF.CACHE_KEY]: obj });
+        if (p && typeof p.catch === 'function') p.catch(() => { cacheDirty = true; });
+      } catch (err) { /* ignore */ }
     }
 
     function persist() {
-      if (persistTimer) return;
-      persistTimer = setTimeout(async () => {
+      cacheDirty = true;
+      if (persistTimer || stopped) return;
+      persistTimer = setTimeout(() => {
         persistTimer = 0;
-        try {
-          const entries = [...cache.entries()].sort((a, b) => b[1].ts - a[1].ts).slice(0, CACHE_MAX);
-          const obj = {};
-          for (const [bvid, entry] of entries) obj[bvid] = [entry.ts, entry.tags, entry.topics];
-          await chrome.storage.local.set({ [BF.CACHE_KEY]: obj });
-        } catch (err) {
-          /* ignore */
-        }
-      }, 1200);
+        if (stopped) return;
+        flushPersist();
+      }, 600);
     }
 
+    function onVisibilityOrHide() {
+      if (stopped) return;
+      if (document.visibilityState === 'hidden' || !document.visibilityState) {
+        if (persistTimer) { clearTimeout(persistTimer); persistTimer = 0; }
+        flushPersist();
+      }
+    }
+
+    function onPageHide() {
+      if (persistTimer) { clearTimeout(persistTimer); persistTimer = 0; }
+      flushPersist();
+    }
+
+    try {
+      document.addEventListener('visibilitychange', onVisibilityOrHide);
+      window.addEventListener('pagehide', onPageHide, { capture: true });
+    } catch (err) { /* ignore */ }
+
     function get(bvid) {
-      if (!bvid) return null;
+      if (!bvid || !loaded) return null;
       const entry = cache.get(bvid);
       if (entry && Date.now() - entry.ts < TAG_TTL) return entry;
       return null;
     }
 
     function request(bvid, cb) {
-      if (!bvid) return;
+      if (!bvid || stopped || retired) return;
+      // 缓存尚未读入内存时先等 init 完成再查缓存，杜绝启动瞬间对缓存内视频重复发 API 请求
+      if (!loaded) {
+        init().then(() => { if (!stopped && !retired) request(bvid, cb); });
+        return;
+      }
       const cached = get(bvid);
       if (cached) {
         try { cb(cached); } catch (err) { /* ignore */ }
@@ -128,21 +208,40 @@
       pump();
     }
 
+    function schedulePump(delay) {
+      if (stopped || pumpTimer) return; // 全局最多一个 pump 定时器，杜绝多个定时器链互相堆积
+      pumpTimer = setTimeout(() => {
+        pumpTimer = 0;
+        pump();
+      }, Math.max(0, delay));
+    }
+
     function pump() {
+      if (stopped) return;
       while (active < MAX_ACTIVE && queue.length) {
         const now = Date.now();
-        const wait = Math.max(nextStart, pauseUntil) - now;
-        if (wait > 0) {
-          setTimeout(pump, wait + 5);
+        const readyAt = Math.max(nextStart, pauseUntil);
+        if (readyAt > now) {
+          schedulePump(readyAt - now + 4);
           return;
         }
         const bvid = queue.shift();
+        const callbacks = pending.get(bvid);
+        if (!callbacks || !callbacks.length) continue; // 已无等待者的过期队列项直接丢弃
+        if (get(bvid)) {
+          pending.delete(bvid);
+          for (const cb of callbacks) { try { cb(cache.get(bvid)); } catch (err) { /* ignore */ } }
+          continue;
+        }
         active += 1;
-        nextStart = Date.now() + GAP_MS;
+        nextStart = now + GAP_MS;
         run(bvid).finally(() => {
           active -= 1;
           pump();
         });
+      }
+      if (queue.length && active < MAX_ACTIVE) {
+        schedulePump(Math.max(20, Math.max(nextStart, pauseUntil) - Date.now() + 4));
       }
     }
 
@@ -163,7 +262,6 @@
             const name = String((item && item.tag_name) || '').trim();
             if (!name) continue;
             tags.push(name);
-            // tag_type === 'topic'：播放页标签行最前面带蓝色 # 图标的「话题/活动」标签
             const isTopic = item.tag_type === 'topic' || /topic-detail/i.test(String(item.jump_url || ''));
             if (isTopic && !topics.includes(name)) topics.push(name);
           }
@@ -184,6 +282,7 @@
       }
       if (ok && entry) {
         cache.set(bvid, entry);
+        cacheVersion += 1;
         failedUntil.delete(bvid);
         persist();
       } else {
@@ -191,12 +290,27 @@
       }
       const callbacks = pending.get(bvid) || [];
       pending.delete(bvid);
-      for (const cb of callbacks) {
-        try { cb(ok ? entry : null); } catch (err) { /* ignore */ }
+      if (!stopped) {
+        for (const cb of callbacks) {
+          try { cb(ok ? entry : null); } catch (err) { /* ignore */ }
+        }
       }
     }
 
-    return { init, get, request };
+    function stop() {
+      try {
+        document.removeEventListener('visibilitychange', onVisibilityOrHide);
+        window.removeEventListener('pagehide', onPageHide, { capture: true });
+      } catch (err) { /* ignore */ }
+      if (persistTimer) { clearTimeout(persistTimer); persistTimer = 0; }
+      flushPersist();
+      stopped = true;
+      if (pumpTimer) { clearTimeout(pumpTimer); pumpTimer = 0; }
+      queue.length = 0;
+      pending.clear();
+    }
+
+    return { init, get, request, stop, getVersion: () => cacheVersion };
   })();
 
   // ---------------------------------------------------------------------------
@@ -221,20 +335,16 @@
   function collectRoots() {
     const set = new Set();
     for (const sel of S.cardRootSelectors) {
-      let nodes;
-      try { nodes = document.querySelectorAll(sel); } catch (err) { continue; }
-      nodes.forEach((el) => set.add(el));
+      for (const el of qsaAll(sel)) set.add(el);
     }
     if (!set.size) {
       for (const sel of S.cardFallbackSelectors) {
-        let nodes;
-        try { nodes = document.querySelectorAll(sel); } catch (err) { continue; }
-        nodes.forEach((el) => set.add(el));
+        for (const el of qsaAll(sel)) set.add(el);
       }
     }
-    // 去掉加载中的分区引流骨架（还没有角标 / 链接，等真正渲染出来再算卡片），并去掉嵌套：只保留最外层单元
+    const promoBadgeSel = S.promoBadgeSelectors.join(',');
     return [...set].filter((el) => {
-      if (el.matches && el.matches('.floor-single-card') && !el.querySelector(S.promoBadgeSelectors.join(','))) return false;
+      if (el.matches && el.matches('.floor-single-card') && !el.querySelector(promoBadgeSel)) return false;
       let p = el.parentElement;
       while (p) {
         if (set.has(p)) return false;
@@ -248,12 +358,10 @@
     const out = [];
     if (!root || !root.querySelectorAll) return out;
     for (const sel of S.cardTopicTextSelectors || []) {
-      let nodes;
-      try { nodes = root.querySelectorAll(sel); } catch (err) { continue; }
-      nodes.forEach((node) => {
+      for (const node of qsaAll(sel, root)) {
         const t = cleanText(node) || String(node.getAttribute('title') || '').trim();
         if (t && t.length <= 60 && !out.includes(t)) out.push(t);
-      });
+      }
     }
     return out;
   }
@@ -266,17 +374,11 @@
     return out;
   }
 
-  /**
-   * 分区引流卡片的角标文字：「课堂」「电影」「综艺」「直播」等；普通卡片返回空串。
-   *  - .floor-single-card：角标在 .cover-container .badge > .floor-title
-   *  - 直播推荐卡：.bili-live-card 自身，或包着它的 .bili-feed-card，统一记作「直播」
-   */
   function extractPromoBadge(root) {
     if (!root || !root.matches) return '';
     if (root.matches('.floor-single-card')) {
       for (const sel of S.promoBadgeSelectors || []) {
-        let node = null;
-        try { node = root.querySelector(sel); } catch (err) { node = null; }
+        const node = root.querySelector(sel);
         const text = cleanText(node);
         if (text) return text;
       }
@@ -290,9 +392,13 @@
 
   let infoCache = new WeakMap();
 
+  /** 卡片信息缓存必须校验当前视频链接：瀑布流 / 虚拟列表复用卡片节点时，避免拿旧 BV 号误判新视频 */
   function extractCardInfo(root) {
     const cached = infoCache.get(root);
-    if (cached && cached.bvid && cached.upName) return cached;
+    if (cached && cached.bvid && cached.upName) {
+      const linkNow = root.querySelector(S.bvidLink);
+      if (linkNow && parseBvidFromHref(linkNow.getAttribute('href')) === cached.bvid) return cached;
+    }
 
     let bvid = '';
     const link = root.matches && root.matches(S.bvidLink) ? root : root.querySelector(S.bvidLink);
@@ -308,23 +414,22 @@
     if (upLink) uid = parseUidFromHref(upLink.getAttribute('href'));
 
     for (const sel of S.upNameSelectors) {
-      let node = null;
-      try { node = root.querySelector(sel); } catch (err) { node = null; }
+      const node = root.querySelector(sel);
       if (!node) continue;
       let text = cleanText(node) || String(node.getAttribute('title') || '').trim();
-      // --owner 里是「UP名 · 昨天 20:28」，只取 UP 名
       if (text && sel === '.bili-video-card__info--owner') text = text.split('·')[0].trim();
       if (text) { upName = text; break; }
     }
     if (!upName && upLink) upName = cleanText(upLink);
 
     let title = '';
-    for (const sel of S.titleSelectors) {
-      let node = null;
-      try { node = root.querySelector(sel); } catch (err) { node = null; }
-      if (!node) continue;
-      title = String(node.getAttribute('title') || cleanText(node) || '').trim();
-      if (title) break;
+    if (compiled.tagRules.length || compiled.blockIncentive) {
+      for (const sel of S.titleSelectors) {
+        const node = root.querySelector(sel);
+        if (!node) continue;
+        title = String(node.getAttribute('title') || cleanText(node) || '').trim();
+        if (title) break;
+      }
     }
 
     const info = {
@@ -332,8 +437,9 @@
       uid,
       upName,
       title,
-      topicTags: collectTopicTags(root),
-      text: (root.textContent || '').slice(0, 4000),
+      topicTags: compiled.blockAllTopics || compiled.tagRules.length ? collectTopicTags(root) : [],
+      // 卡片全文只有「创作激励」兜底判断会用到；未开启激励规则时不读整块 textContent，减少字符串分配
+      text: compiled.blockIncentive ? String(root.textContent || '').slice(0, 4000) : '',
     };
     if (bvid && upName) infoCache.set(root, info);
     return info;
@@ -351,40 +457,47 @@
       upName = cleanText(nameNode);
     }
     const tags = [];
-    document.querySelectorAll(S.watchTagLinks).forEach((a) => {
+    for (const a of qsaAll(S.watchTagLinks)) {
       const t = cleanText(a);
       if (t && t.length <= 60 && !tags.includes(t)) tags.push(t);
-    });
+    }
     const topicTags = [];
-    document.querySelectorAll(S.watchTopicLinks).forEach((a) => {
-      // 优先取 .tag-txt / title，避免把图标旁的空格、箭头算进来
+    for (const a of qsaAll(S.watchTopicLinks)) {
       const inner = a.querySelector('.tag-txt');
       const t = (inner ? cleanText(inner) : '') || String(a.getAttribute('title') || '').trim() || cleanText(a);
       if (t && t.length <= 60 && !topicTags.includes(t)) topicTags.push(t);
-    });
+    }
     return { bvid, uid, upName, tags, topicTags };
   }
 
   // ---------------------------------------------------------------------------
-  // 隐藏 / 恢复
+  // 隐藏 / 恢复（标签视频规则与广告 DOM 规则各自独立记账，互不拆台）
   // ---------------------------------------------------------------------------
-  const infoByRoot = new WeakMap();
+  const videoOwned = new Set();
 
   function applyDecision(root, decision) {
     const owned = root.dataset && root.dataset.bfaOwned === '1';
     if (decision) {
-      // 只在真的变化时才写 DOM：同一个节点被反复扫描时不产生多余写入
       if (!root.classList.contains(HIDDEN_CLASS)) root.classList.add(HIDDEN_CLASS);
-      if (root.dataset.bfaOwned !== '1') root.dataset.bfaOwned = '1';
+      if (!owned) {
+        root.dataset.bfaOwned = '1';
+        videoOwned.add(root);
+        domDirty = true;
+      } else if (!videoOwned.has(root)) {
+        videoOwned.add(root);
+      }
       const by = String(decision.by || '');
       const reason = String(decision.label || '');
       if (root.dataset.bfaBy !== by) root.dataset.bfaBy = by;
       if (root.dataset.bfaReason !== reason) root.dataset.bfaReason = reason;
-    } else if (owned) {
-      root.classList.remove(HIDDEN_CLASS);
-      delete root.dataset.bfaOwned;
-      delete root.dataset.bfaBy;
-      delete root.dataset.bfaReason;
+    } else {
+      if (owned || root.dataset.bfaOwned === '1') {
+        delete root.dataset.bfaOwned;
+        delete root.dataset.bfaBy;
+        delete root.dataset.bfaReason;
+      }
+      videoOwned.delete(root);
+      if (root.dataset.bfaAdOwned !== '1' && root.classList.contains(HIDDEN_CLASS)) root.classList.remove(HIDDEN_CLASS);
     }
   }
 
@@ -400,16 +513,17 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 广告拦截（仅去广告版；主版本的 content.js 没有这一段）
+  // 广告拦截：DOM 逻辑 + 外观过滤规则（CSS 即时注入）
   // ---------------------------------------------------------------------------
-  const adOwned = new Set(); // 由本插件隐藏的广告元素
+  const adOwned = new Set();
+  let adoptedLegacyAds = false;
 
   function queryAll(sel) {
-    try { return Array.from(document.querySelectorAll(sel)); } catch (err) { return []; }
+    return qsaAll(sel, document);
   }
 
   function isAdCatEnabled(cat) {
-    if (config.enabled === false) return false;
+    if (config.enabled === false || !compiled.adblock) return false;
     if (cat === 'feed') return !!compiled.adsFeed;
     if (cat === 'watch') return !!compiled.adsWatch;
     if (cat === 'float') return !!compiled.adsFloat;
@@ -422,22 +536,22 @@
     if (el.dataset.bfaAdOwned !== '1') el.dataset.bfaAdOwned = '1';
     if (el.dataset.bfaAdCat !== cat) el.dataset.bfaAdCat = cat;
     adOwned.add(el);
+    domDirty = true;
   }
 
   function restoreAd(el) {
     adOwned.delete(el);
     if (!el || el.nodeType !== 1 || !el.classList) return;
-    if (el.dataset.bfaAdOwned !== '1') return;
-    // 同一元素若同时被规则（UP / 标签 / 分区引流）隐藏，保留隐藏状态
-    if (el.dataset.bfaOwned !== '1') el.classList.remove(HIDDEN_CLASS);
-    delete el.dataset.bfaAdOwned;
-    delete el.dataset.bfaAdCat;
+    if (el.dataset.bfaAdOwned === '1') {
+      delete el.dataset.bfaAdOwned;
+      delete el.dataset.bfaAdCat;
+    }
+    // 若同时被 UP / 标签 / 分区引流规则隐藏（bfaOwned=1），保留隐藏状态
+    if (el.dataset.bfaOwned !== '1' && el.classList.contains(HIDDEN_CLASS)) el.classList.remove(HIDDEN_CLASS);
   }
 
-  /** 信息流广告标记 → 要隐藏的卡片单元 */
   function resolveFeedUnit(mark) {
     if (!mark || !mark.closest) return mark;
-    // 搜索页：广告卡是 .video-list 的直接子格（div.col_* 包着 .bili-video-card）
     const list = mark.closest('.video-list');
     if (list) {
       let node = mark;
@@ -449,7 +563,6 @@
     return mark.closest('.bili-video-card, .video-list-item, .floor-single-card, .bili-live-card') || mark;
   }
 
-  /** 播放页广告位 → 要隐藏的元素（活动卡连同外层列表项一起隐藏，避免留白） */
   function resolveWatchTarget(el) {
     if (el.matches && el.matches('.activity-m-v1')) {
       const item = el.closest('.video-resource-list__item');
@@ -458,7 +571,6 @@
     return el;
   }
 
-  /** 浮窗广告：.fixed-card 只在里面装着广告时才隐藏（它是右下角固定浮层的通用容器） */
   function isFloatTarget(el) {
     if (el.matches && el.matches('.fixed-card')) {
       return !!el.querySelector('.palette-button-adcard, .adcard, .pop-ad');
@@ -466,58 +578,105 @@
     return true;
   }
 
-  function collectAdTargets() {
-    if (config.enabled === false) return [];
+  function joinSels(list) {
+    return Array.isArray(list) && list.length ? list.join(',') : '';
+  }
+
+  /** 只处理最外层：先按文档顺序排序，再用「已接受祖先集合」向上检查，替代 O(N²) 两两 contains */
+  function outerOnlyInDocOrder(elements) {
+    const list = elements.slice().sort((a, b) => {
+      if (a === b) return 0;
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      return 0;
+    });
+    const accepted = [];
+    const acceptedSet = new Set();
+    for (const el of list) {
+      let p = el.parentElement;
+      let nested = false;
+      while (p) {
+        if (acceptedSet.has(p)) { nested = true; break; }
+        p = p.parentElement;
+      }
+      if (!nested) { accepted.push(el); acceptedSet.add(el); }
+    }
+    return accepted;
+  }
+
+  let adDomSelsCache = null;
+  function getAdDomSelectors() {
     const AD = BF.AD_SELECTORS || {};
-    const targets = new Map(); // el -> 类别（先到先得）
+    if (!adDomSelsCache) {
+      adDomSelsCache = {
+        feedMarks: joinSels(AD.feedMarks),
+        feedCmMarks: joinSels(AD.feedCmMarks),
+        feedContainers: joinSels(AD.feedContainers),
+        watch: joinSels(AD.watch),
+        float: joinSels(AD.float),
+        adCardScope: '.video-list, .bili-feed-card, .feed-card, .bili-video-card, .video-list-item, .floor-single-card, .bili-live-card',
+        organicHint: AD.feedOrganicHint || '.bili-video-card__info--owner',
+      };
+    }
+    return adDomSelsCache;
+  }
+
+  function collectAdTargets() {
+    if (config.enabled === false || !compiled.adblock) return [];
+    const S_AD = getAdDomSelectors();
+    const targets = new Map(); // el -> 类别（先到先得：feed > watch > float，与基线完全一致）
     const add = (el, cat) => { if (el && el.nodeType === 1 && !targets.has(el)) targets.set(el, cat); };
 
     if (compiled.adsFeed) {
-      for (const sel of AD.feedMarks || []) {
-        for (const mark of queryAll(sel)) add(resolveFeedUnit(mark), 'feed');
+      if (S_AD.feedMarks) {
+        for (const mark of queryAll(S_AD.feedMarks)) add(resolveFeedUnit(mark), 'feed');
       }
-      for (const sel of AD.feedCmMarks || []) {
-        for (const mark of queryAll(sel)) {
-          // 只认卡片内的 cm 链接：首页存在挂在推荐流里的 0x0 追踪锚点（<a href="//cm.bilibili.com">），不在任何卡片内，不算广告
-          if (!mark.closest('.video-list, .bili-feed-card, .feed-card, .bili-video-card, .video-list-item, .floor-single-card, .bili-live-card')) continue;
+      if (S_AD.feedCmMarks) {
+        for (const mark of queryAll(S_AD.feedCmMarks)) {
+          // 只认卡片内的 cm 链接，排除推荐流里的 0x0 追踪锚点
+          if (!mark.closest(S_AD.adCardScope)) continue;
           const unit = resolveFeedUnit(mark);
           // 带 UP 主信息的是普通视频卡（只是被 cm 追踪链接包装），不算广告
-          if (unit && unit.querySelector && AD.feedOrganicHint && unit.querySelector(AD.feedOrganicHint)) continue;
+          if (unit && unit.querySelector && S_AD.organicHint && unit.querySelector(S_AD.organicHint)) continue;
           add(unit, 'feed');
         }
       }
-      for (const sel of AD.feedContainers || []) {
-        for (const box of queryAll(sel)) add(box, 'feed');
+      if (S_AD.feedContainers) {
+        for (const box of queryAll(S_AD.feedContainers)) add(box, 'feed');
       }
     }
-    if (compiled.adsWatch) {
-      for (const sel of AD.watch || []) {
-        for (const el of queryAll(sel)) add(resolveWatchTarget(el), 'watch');
+    if (compiled.adsWatch && S_AD.watch) {
+      for (const el of queryAll(S_AD.watch)) add(resolveWatchTarget(el), 'watch');
+    }
+    if (compiled.adsFloat && S_AD.float) {
+      for (const el of queryAll(S_AD.float)) {
+        if (isFloatTarget(el)) add(el, 'float');
       }
     }
-    if (compiled.adsFloat) {
-      for (const sel of AD.float || []) {
-        for (const el of queryAll(sel)) {
-          if (isFloatTarget(el)) add(el, 'float');
-        }
+
+    // 只保留最外层：沿祖先 parentElement 链查候选 Map（O(深度)，与两两 contains 判定完全等价）
+    const out = [];
+    for (const [el, cat] of targets) {
+      let nested = false;
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (targets.has(p)) { nested = true; break; }
       }
+      if (!nested) out.push({ el, cat });
     }
-    const list = [...targets.keys()];
-    // 只处理最外层：被其它候选包住的子元素不再重复隐藏 / 重复计数
-    return list
-      .filter((el) => !list.some((other) => other !== el && other.contains(el)))
-      .map((el) => ({ el, cat: targets.get(el) }));
+    return out;
   }
 
-  // ---- Adblock 风格外观过滤规则（core/adfilters.js + core/adblock-rules.js，v0.3.0 起） ----
+  // ---- Adblock 风格外观过滤规则（core/adfilters.js + core/adblock-rules.js） ----
   const AD_STYLE_ID = 'bfa-adblock-style';
   const PICKER_ID = 'bfa-picker';
   const TOAST_ID = 'bfa-picker-toast';
-  let adCssSelectors = []; // 当前页面最终注入的选择器（内置分类规则 + 自定义规则）
+  let adCssSelectors = [];
+  let adCssCombined = '';
   let customRuleStats = { total: 0, active: 0, errors: [] };
   let lastCssAds = 0;
+  let lastCssCountAt = 0;
 
-  // 内置规则表在启动时编译一次（按分类分组）
   const builtinRules = (function () {
     const out = { feed: [], watch: [], float: [] };
     const R = BF.ADBLOCK_RULES || {};
@@ -525,16 +684,40 @@
     for (const cat of Object.keys(out)) out[cat] = BF.compileAdRules(R[cat] || []).rules;
     return out;
   })();
+  const builtinHostSelCache = new Map(); // cat|host -> string[]
+  let customCompileCache = { raw: null, compiled: null };
+  const syntaxOkCache = new Map();
+  let syntaxFrag = null;
+
+  function isSelectorSyntaxValid(sel) {
+    if (syntaxOkCache.has(sel)) return syntaxOkCache.get(sel);
+    let ok = false;
+    try {
+      if (!syntaxFrag && document.createDocumentFragment) syntaxFrag = document.createDocumentFragment();
+      if (syntaxFrag) syntaxFrag.querySelector(sel);
+      ok = !!syntaxFrag;
+    } catch (err) {
+      ok = false;
+    }
+    if (syntaxOkCache.size > 600) syntaxOkCache.clear();
+    syntaxOkCache.set(sel, ok);
+    return ok;
+  }
 
   function currentHost() {
     return String(location.hostname || '').toLowerCase();
   }
 
-  /** 计算当前域名下生效的选择器：内置规则按分类开关取用，再拼上自定义规则（总开关关了就是空） */
   function computeAdSelectors() {
     const out = [];
     const seen = new Set();
-    const push = (sel) => { if (sel && !seen.has(sel)) { seen.add(sel); out.push(sel); } };
+    const syntaxErrors = [];
+    const push = (sel) => {
+      if (!sel || seen.has(sel)) return;
+      if (!isSelectorSyntaxValid(sel)) { syntaxErrors.push(sel); return; }
+      seen.add(sel);
+      out.push(sel);
+    };
     if (config.enabled === false || !compiled.adblock || typeof BF.selectorsForHost !== 'function') {
       customRuleStats = { total: 0, active: 0, errors: [] };
       return out;
@@ -543,93 +726,125 @@
     const cats = [['feed', compiled.adsFeed], ['watch', compiled.adsWatch], ['float', compiled.adsFloat]];
     for (const [cat, enabled] of cats) {
       if (!enabled) continue;
-      for (const sel of BF.selectorsForHost(builtinRules[cat], host)) push(sel);
+      const key = cat + '|' + host;
+      let sels = builtinHostSelCache.get(key);
+      if (!sels) {
+        sels = BF.selectorsForHost(builtinRules[cat], host).filter(isSelectorSyntaxValid);
+        builtinHostSelCache.set(key, sels);
+      }
+      for (const sel of sels) push(sel);
     }
-    const custom = BF.compileAdRules(BF.splitRuleText(config.customAdRules));
+    // 播放页中「自身即完整广告容器」的纯 DOM 补充规则（不在内置 50 条 CSS 表里的独立广告位，加入 CSS 防解析期闪烁）
+    if (compiled.adsWatch) push('#slide_ad');
+    const rawCustom = String(config.customAdRules || '');
+    if (customCompileCache.raw !== rawCustom) {
+      customCompileCache = { raw: rawCustom, compiled: BF.compileAdRules(BF.splitRuleText(rawCustom)) };
+    }
+    const custom = customCompileCache.compiled;
     const activeCustom = BF.selectorsForHost(custom.rules, host);
     for (const sel of activeCustom) push(sel);
-    customRuleStats = { total: custom.rules.length, active: activeCustom.length, errors: custom.errors.map((e) => ({ line: e.line, error: e.error })) };
+    customRuleStats = {
+      total: custom.rules.length,
+      active: activeCustom.length - syntaxErrors.length,
+      errors: custom.errors.map((e) => ({ line: e.line, error: e.error })).concat(syntaxErrors.map((s) => ({ line: -1, error: '选择器语法无效：' + s }))),
+    };
     return out;
   }
 
-  /** 把选择器拼成一条 <style> 注入页面；关掉广告拦截或没有规则时移除 */
+  /** 同步更新注入的 <style>：在 document_start 阶段直接挂到 documentElement 上，无需等待 <head> / <body> */
   function applyAdCss() {
     const next = computeAdSelectors();
     const same = next.length === adCssSelectors.length && next.every((s, i) => s === adCssSelectors[i]);
     const styleEl = document.getElementById(AD_STYLE_ID);
     if (!next.length) {
-      if (styleEl) styleEl.remove();
-      if (!same) adCssSelectors = next;
+      if (styleEl) { styleEl.remove(); domDirty = true; }
+      if (!same) {
+        adCssSelectors = next;
+        adCssCombined = '';
+      }
       return;
     }
-    const css = BF.buildAdCss(next);
+    adCssCombined = same && adCssCombined ? adCssCombined : next.join(',');
     if (!styleEl) {
       const parent = document.head || document.documentElement;
-      if (!parent) return; // document_start 时 <head> 还没出来，下一轮 scan 再注入
+      if (!parent) return;
       const el = document.createElement('style');
       el.id = AD_STYLE_ID;
-      el.textContent = css;
+      el.textContent = BF.buildAdCss(next);
       parent.appendChild(el);
-      if (!same) adCssSelectors = next;
-      return;
+      domDirty = true;
+    } else {
+      const css = BF.buildAdCss(next);
+      if (styleEl.textContent !== css) { styleEl.textContent = css; domDirty = true; }
     }
-    if (styleEl.textContent !== css) styleEl.textContent = css;
-    if (!same) adCssSelectors = next;
+    if (!same) {
+      adCssSelectors = next;
+      adCssCombined = next.join(',');
+      lastCssCountAt = 0; // 选择器集合变了，下一轮立即重算 CSS 命中数
+    }
   }
 
-  /** 统计当前被 CSS 规则隐藏的广告个数：不含已被 DOM 逻辑标 .bfa-hidden 的（避免重复计数），只数最外层 */
+  /** 一次合并 querySelectorAll 统计被 CSS 隐藏的广告数（替代几十次单独查询 + O(N²) 嵌套检查） */
   function countCssAdMatches() {
-    if (config.enabled === false || !compiled.adblock || !adCssSelectors.length) return 0;
+    if (config.enabled === false || !compiled.adblock || !adCssSelectors.length || !adCssCombined) return 0;
     const matched = new Set();
-    for (const sel of adCssSelectors) {
-      for (const el of queryAll(sel)) {
-        if (!el || el.nodeType !== 1) continue;
-        if (el.id === AD_STYLE_ID || el.id === PICKER_ID || el.id === TOAST_ID) continue;
-        if (el.closest && el.closest('.bfa-hidden, #' + PICKER_ID)) continue;
-        matched.add(el);
-      }
+    for (const el of queryAll(adCssCombined)) {
+      if (!el || el.nodeType !== 1) continue;
+      if (el.id === AD_STYLE_ID || el.id === PICKER_ID || el.id === TOAST_ID) continue;
+      if (el.classList.contains(HIDDEN_CLASS) || (el.closest && el.closest('.bfa-hidden, #' + PICKER_ID + ', #' + TOAST_ID))) continue;
+      matched.add(el);
     }
-    let outer = 0;
-    for (const el of matched) {
-      let p = el.parentElement;
-      let nested = false;
-      while (p) {
-        if (matched.has(p)) { nested = true; break; }
-        p = p.parentElement;
-      }
-      if (!nested) outer += 1;
-    }
-    return outer;
+    return outerOnlyInDocOrder([...matched]).length;
   }
 
-  /** 按当前开关隐藏 / 还原广告，返回当前隐藏的广告处数（DOM 逻辑 + CSS 规则） */
-  function evaluateAds() {
-    // 0) 先按当前开关 / 自定义规则更新注入的 CSS 规则表
+  function evaluateAds(forceCount) {
     applyAdCss();
-    // 1) 先还原：已不在页面上的、或对应分类被关掉的
+    // 补注入接管：第一次评估时把页面里残留的 data-bfa-ad-owned 节点也纳入管理，保证关开关能还原
+    if (!adoptedLegacyAds) {
+      adoptedLegacyAds = true;
+      for (const el of queryAll('.' + HIDDEN_CLASS + '[data-bfa-ad-owned="1"]')) adOwned.add(el);
+      for (const el of queryAll('.' + HIDDEN_CLASS + '[data-bfa-owned="1"]')) videoOwned.add(el);
+      if (adOwned.size || videoOwned.size) needsFullRestore = true;
+    }
+
+    const current = new Map(); // el -> cat
+    if (compiled.adblock && config.enabled !== false) {
+      for (const { el, cat } of collectAdTargets()) current.set(el, cat);
+    }
+
     for (const el of [...adOwned]) {
-      if (!el.isConnected || !isAdCatEnabled(el.dataset.bfaAdCat)) restoreAd(el);
+      const cat = el.dataset.bfaAdCat;
+      // 节点移除、分类关闭，或本轮已不再满足广告特征（如水合完成后出现 UP 主信息）时立即恢复，避免误隐藏固化
+      if (!el.isConnected || !isAdCatEnabled(cat) || !current.has(el)) {
+        restoreAd(el);
+      }
     }
-    lastCssAds = 0;
-    if (!compiled.adblock) return 0;
-    // 2) 再按已开启的分类收集并隐藏
-    for (const { el, cat } of collectAdTargets()) {
-      if (!isAdCatEnabled(cat)) continue;
-      hideAd(el, cat);
+
+    for (const [el, cat] of current) {
+      if (isAdCatEnabled(cat)) hideAd(el, cat);
     }
-    // 3) 统计当前仍处于隐藏状态的广告（含之前已隐藏、这轮没被重新收集到的，避免 SPA 局部刷新时数字忽多忽少）
+
     let count = 0;
-    for (const el of adOwned) if (el.isConnected && isAdCatEnabled(el.dataset.bfaAdCat)) count += 1;
-    // 4) 加上 CSS 规则隐藏的广告
-    lastCssAds = countCssAdMatches();
+    for (const el of adOwned) {
+      if (!el.isConnected) { adOwned.delete(el); continue; }
+      if (isAdCatEnabled(el.dataset.bfaAdCat)) count += 1;
+    }
+    // CSS 命中的数量统计只用于角标/弹窗展示，按 800ms 节流 + 配置变化立即统计，不必每轮扫描都跑
+    const now = Date.now();
+    if (forceCount || now - lastCssCountAt >= 800) {
+      lastCssAds = countCssAdMatches();
+      lastCssCountAt = now;
+      PERF.lastCssCountMs = now;
+    } else if (!adCssSelectors.length) {
+      lastCssAds = 0;
+    }
     return count + lastCssAds;
   }
 
   // ---------------------------------------------------------------------------
-  // 元素拾取器（参考 Adblock / AdGuard 的「拦截此元素」）：在页面上点一下元素，
-  // 生成 bilibili.com##选择器 写进「自定义规则」，保存后立刻生效。
+  // 元素拾取器与轻提示气泡（复用 #bfa-picker-toast，对页面变动观察器完全透明）
   // ---------------------------------------------------------------------------
-  let picker = null; // { onMove, onClick, onKey }
+  let picker = null;
   let toastTimer = 0;
 
   function cssEscape(value) {
@@ -643,12 +858,11 @@
 
   function isStableClass(name) {
     if (!name || name.length > 60) return false;
-    if (/^(bf|bfa)-/.test(name)) return false; // 本插件自己的类
-    if (/^(is-|has-|active$|hover$|focus$|selected$|on$)/.test(name)) return false; // 状态类
+    if (/^(bf|bfa)-/.test(name)) return false;
+    if (/^(is-|has-|active$|hover$|focus$|selected$|on$)/.test(name)) return false;
     return true;
   }
 
-  /** 从元素往上拼选择器：tag + 最多 2 个稳定 class（useNth 时再补 :nth-of-type），拼到唯一为止 */
   function chainSelector(el, useNth) {
     const parts = [];
     let node = el;
@@ -675,7 +889,6 @@
     return parts.join(' > ');
   }
 
-  /** 给点选的元素生成唯一的选择器：先短后长（#id → class 链 → 带 nth-of-type 的链） */
   function buildElementSelector(el) {
     if (!el || el.nodeType !== 1) return '';
     if (el === document.body || el === document.documentElement) return '';
@@ -690,19 +903,31 @@
   }
 
   function showToast(text) {
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
     let el = document.getElementById(TOAST_ID);
     if (!el) {
       el = document.createElement('div');
       el.id = TOAST_ID;
       el.setAttribute('role', 'status');
-      (document.body || document.documentElement).appendChild(el);
+      parent.appendChild(el);
+    } else if (el.parentElement !== parent) {
+      parent.appendChild(el);
     }
     if (el.textContent !== text) el.textContent = text;
+    el.classList.remove('bfa-toast-anim');
+    // 重新触发动画（仅在新增/文案变化时）
+    if (el.dataset.bfaLastText !== text) {
+      el.dataset.bfaLastText = text;
+      void el.offsetWidth;
+    }
+    el.classList.add('bfa-toast-anim');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       const node = document.getElementById(TOAST_ID);
       if (node) node.remove();
-    }, 3200);
+      toastTimer = 0;
+    }, 3000);
   }
 
   function pickerRuleDomain() {
@@ -710,7 +935,6 @@
     return host === 'bilibili.com' || host.endsWith('.bilibili.com') ? 'bilibili.com' : host;
   }
 
-  /** 把拾取到的选择器写成一条自定义规则（domain##selector）并保存；已存在则不重复添加 */
   async function savePickedRule(selector) {
     const line = pickerRuleDomain() + '##' + selector;
     try {
@@ -718,7 +942,7 @@
       const exists = BF.splitRuleText(cfg.customAdRules).some((item) => item.trim() === line);
       if (exists) return { added: false, line };
       cfg.customAdRules = (cfg.customAdRules ? cfg.customAdRules + '\n' : '') + line;
-      await BF.saveConfig(cfg); // 保存后 storage 变化 → 重扫并重新注入 CSS，规则立即生效
+      await BF.saveConfig(cfg);
       return { added: true, line };
     } catch (err) {
       return { added: false, line, error: true };
@@ -762,7 +986,6 @@
       if (retired || !isContextAlive()) { retire(); return; }
       let el = null;
       try { el = document.elementFromPoint(e.clientX, e.clientY); } catch (err) { el = null; }
-      // 鼠标移到本插件自己的选取条上时保持上一次高亮
       if (el && el.closest && el.closest('#' + PICKER_ID)) return;
       if (!el || el === document.body || el === document.documentElement) {
         target = null;
@@ -816,12 +1039,21 @@
     window.addEventListener('keydown', onKey, true);
   }
 
+  function isNearViewport(el) {
+    try {
+      if (!el || !el.getBoundingClientRect) return false;
+      const r = el.getBoundingClientRect();
+      if (!r.width && !r.height) return false;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+      return r.bottom > -400 && r.top < vh + 400;
+    } catch (err) { return false; }
+  }
+
   function evaluateRoot(root, isVisible) {
     if (config.enabled === false) {
       applyDecision(root, null);
       return false;
     }
-    // 分区引流卡片（课堂 / 电影 / 综艺 / 直播……）：只看角标，不查标签接口
     const promoBadge = extractPromoBadge(root);
     if (promoBadge) {
       const promoDecision = BF.evaluateCard(compiled, { promoBadge });
@@ -831,7 +1063,9 @@
 
     const info = extractCardInfo(root);
     let decision = BF.evaluateCard(compiled, info);
-    if (!decision && info.bvid) {
+    // 已经被广告层隐藏的卡片不再消耗珍贵的标签接口配额（160ms 间隔），优先查普通视频
+    const hiddenAsAd = root.classList.contains(HIDDEN_CLASS) && (root.dataset.bfaAdOwned === '1' || root.dataset.bfaAdCat);
+    if (!decision && info.bvid && compiled.needsTags && !hiddenAsAd) {
       const cached = tagService.get(info.bvid);
       if (cached) {
         decision = BF.evaluateCard(compiled, {
@@ -841,112 +1075,159 @@
           topicTags: mergeUnique(info.topicTags, cached.topics),
           text: info.text,
         });
-      } else if (compiled.needsTags && isVisible) {
-        tagService.request(info.bvid, () => scheduleScan(30));
+      } else {
+        // 首轮 IO 尚未回调时，用视口外扩 400px 的几何位置兜底（仅对未命中缓存的卡片读取一次），不空等一轮扫描
+        const near = isVisible || (visibleRoots.size === 0 && isNearViewport(root));
+        if (near) tagService.request(info.bvid, () => scheduleScan(40));
       }
     }
     applyDecision(root, decision);
     return Boolean(decision);
   }
 
+  // ---------------------------------------------------------------------------
+  // 统计上报与还原
+  // ---------------------------------------------------------------------------
   let statsTimer = 0;
+  function sendStatsNow() {
+    if (retired) return;
+    if (!isContextAlive()) { retire(); return; }
+    const key = stats.blocked + '|' + stats.ads + '|' + stats.total + '|' + (config.enabled !== false);
+    if (key === lastSentStatsKey) return; // 数字没变就不唤醒后台 Service Worker
+    lastSentStatsKey = key;
+    try {
+      const p = chrome.runtime.sendMessage({ type: 'bf:pageStats', blocked: stats.blocked, ads: stats.ads, total: stats.total, enabled: config.enabled !== false });
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (err) { /* ignore */ }
+  }
+
   function reportStats() {
+    if (retired) return;
     if (statsTimer) return;
     statsTimer = setTimeout(() => {
       statsTimer = 0;
-      if (retired) return;
-      if (!isContextAlive()) { retire(); return; }
-      try {
-        const p = chrome.runtime.sendMessage({ type: 'bf:pageStats', blocked: stats.blocked, ads: stats.ads, total: stats.total });
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } catch (err) { /* ignore */ }
-    }, 80);
+      sendStatsNow();
+    }, 40);
   }
 
-  const MIN_SCAN_GAP = 200; // 两次扫描的最小间隔：页面自己频繁变动时也不会一直重扫
-  let lastScanAt = 0;
-
-  /** 总开关关闭（config.enabled === false）：撤掉本插件对页面做过的全部改动，让页面回到「没装插件」的样子 */
-  function restoreEverything() {
+  /** 总开关关闭（或所有规则都关闭）时把页面恢复干净；已干净时零 DOM 查询，杜绝关闭态空转 */
+  function restoreEverything(forceQuery) {
     if (picker) stopPicker();
-    removeWatchNotice();
-    watchCheckKey = '';
-    // 广告拦截（DOM 逻辑）：只还原本插件标过的
-    for (const el of [...adOwned]) restoreAd(el);
-    for (const el of queryAll('.' + HIDDEN_CLASS + '[data-bfa-ad-owned="1"]')) restoreAd(el);
-    // 视频规则（标签 / UP 主 / 创作激励 / 蓝色话题 / 分区引流）
-    for (const root of queryAll('.' + HIDDEN_CLASS + '[data-bfa-owned="1"]')) applyDecision(root, null);
-    // 注入的广告 CSS 规则表（内置规则 + 自定义规则）
+    if (document.getElementById(NOTICE_ID)) { removeWatchNotice(); watchCheckKey = ''; }
+    if (domDirty || needsFullRestore || forceQuery) {
+      for (const el of [...adOwned]) restoreAd(el);
+      for (const el of queryAll('.' + HIDDEN_CLASS + '[data-bfa-ad-owned="1"]')) restoreAd(el);
+      for (const root of [...videoOwned]) applyDecision(root, null);
+      for (const root of queryAll('.' + HIDDEN_CLASS + '[data-bfa-owned="1"]')) applyDecision(root, null);
+    }
+    for (const el of [...adOwned]) adOwned.delete(el);
+    videoOwned.clear();
     adCssSelectors = [];
+    adCssCombined = '';
     lastCssAds = 0;
     customRuleStats = { total: 0, active: 0, errors: [] };
     const styleEl = document.getElementById(AD_STYLE_ID);
     if (styleEl) styleEl.remove();
     stats.blocked = 0;
     stats.ads = 0;
+    domDirty = false;
+    needsFullRestore = false;
   }
 
   let urlTimer = 0;
   let onScrollHandler = null;
+  let onDomReadyHandler = null;
+  let feedbackTimer = 0;
 
-  /** 扩展上下文已失效（插件被重新加载 / 停用）：把自己停干净——不再定时、不再观察 DOM，也不动页面 */
   function retire() {
     if (retired) return;
     retired = true;
     if (scanTimer) { clearTimeout(scanTimer); scanTimer = 0; }
     if (statsTimer) { clearTimeout(statsTimer); statsTimer = 0; }
     if (urlTimer) { clearInterval(urlTimer); urlTimer = 0; }
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = 0; }
+    if (feedbackTimer) { clearTimeout(feedbackTimer); feedbackTimer = 0; }
     if (mo) { try { mo.disconnect(); } catch (err) { /* ignore */ } mo = null; }
     if (io) { try { io.disconnect(); } catch (err) { /* ignore */ } io = null; }
     if (onScrollHandler) {
       try { window.removeEventListener('scroll', onScrollHandler, true); } catch (err) { /* ignore */ }
       onScrollHandler = null;
     }
+    if (onDomReadyHandler) {
+      try { document.removeEventListener('DOMContentLoaded', onDomReadyHandler); } catch (err) { /* ignore */ }
+      onDomReadyHandler = null;
+    }
     try { window.removeEventListener('popstate', onUrlChange); } catch (err) { /* ignore */ }
+    try { window.removeEventListener('hashchange', onUrlChange); } catch (err) { /* ignore */ }
+    try { tagService.stop(); } catch (err) { /* ignore */ }
     if (picker) stopPicker();
+    try { const t = document.getElementById(TOAST_ID); if (t) t.remove(); } catch (err) { /* ignore */ }
   }
 
-  function scan() {
+  function scan(forceFull) {
     if (retired) return;
     if (!isContextAlive()) { retire(); return; }
     if (scanning) return;
-    if (!document.body) return;
+    const t0 = performance.now();
     scanning = true;
-    scanCount += 1;
-    lastScanAt = Date.now();
     try {
-      if (config.enabled === false) {
-        restoreEverything();
+      if (config.enabled === false || !hasAnyWork()) {
+        restoreEverything(false);
         stats.total = 0;
+        stats.blocked = 0;
+        stats.ads = 0;
         reportStats();
+        hasScannedOnce = true;
         return;
       }
+      if (!document.body) return;
+      lastScanAt = Date.now();
+      scanCount += 1;
+
       const roots = collectRoots();
+      const rootSet = new Set(roots);
       let blocked = 0;
       for (const root of roots) {
         ensureObserved(root);
         const visible = visibleRoots.has(root);
         if (evaluateRoot(root, visible)) blocked += 1;
       }
+      // 兜底：之前隐藏过、但已不再匹配当前卡片选择器的节点也要正确恢复或重判，不能残留隐藏
+      for (const el of [...videoOwned]) {
+        if (!el.isConnected) { videoOwned.delete(el); continue; }
+        if (!rootSet.has(el) && el.dataset.bfaOwned === '1') {
+          evaluateRoot(el, false);
+        }
+      }
       stats.total = roots.length;
       stats.blocked = blocked;
-      stats.ads = evaluateAds();
+      stats.ads = evaluateAds(!!forceFull);
       reportStats();
       checkWatchPage();
+      hasScannedOnce = true;
     } finally {
+      const dt = performance.now() - t0;
+      PERF.scanMsTotal += dt;
+      PERF.lastScanMs = Math.round(dt * 100) / 100;
+      if (dt > PERF.scanMsMax) PERF.scanMsMax = Math.round(dt * 100) / 100;
       scanning = false;
     }
   }
 
-  function scheduleScan(delay) {
+  const MIN_SCAN_GAP = 280; // 普通页面变动驱动的全量扫描最小间隔（配置变更/手动刷新走 force 立即扫描）
+  function scheduleScan(delay, force) {
     if (retired) return;
     if (!isContextAlive()) { retire(); return; }
-    if (scanTimer) return;
-    const base = typeof delay === 'number' ? delay : 140;
-    const wait = Math.max(base, lastScanAt + MIN_SCAN_GAP - Date.now(), 0);
+    if (scanTimer) {
+      if (!force) return;
+      clearTimeout(scanTimer);
+      scanTimer = 0;
+    }
+    const base = typeof delay === 'number' ? delay : 160;
+    const wait = force ? base : Math.max(base, lastScanAt + MIN_SCAN_GAP - Date.now(), 0);
     scanTimer = setTimeout(() => {
       scanTimer = 0;
-      scan();
+      scan(!!force);
     }, wait);
   }
 
@@ -955,13 +1236,10 @@
   // ---------------------------------------------------------------------------
   const NOTICE_ID = 'bfa-watch-notice';
 
-  /** 这条 mutation 是否只是本插件自己在动（提示条 / 注入的广告样式 / 元素拾取器 / 提示气泡），不应触发重扫 */
   function isOwnMutation(record) {
     const OWN = '#bfa-watch-notice, #bfa-adblock-style, #bfa-picker, #bfa-picker-toast';
     const target = record.target;
-    if (target && target.nodeType === 1) {
-      if (target.closest && target.closest(OWN)) return true;
-    }
+    if (target && target.nodeType === 1 && target.closest && target.closest(OWN)) return true;
     const nodes = [];
     if (record.addedNodes) record.addedNodes.forEach((n) => nodes.push(n));
     if (record.removedNodes) record.removedNodes.forEach((n) => nodes.push(n));
@@ -1021,12 +1299,10 @@
       inner.appendChild(btn);
       el.appendChild(inner);
       document.body.appendChild(el);
+      domDirty = true;
     }
-    // 主版（无广告拦截）若同时在跑且也弹了提示条（#bf-watch-notice），
-    // 本版的提示条下移一行，避免两条横幅重叠在一起。
     const stacked = !!document.getElementById('bf-watch-notice');
     if (el.classList.contains('bfa-wn-below') !== stacked) el.classList.toggle('bfa-wn-below', stacked);
-    // 文字没变就不写：重复写 textContent 会替换文本节点，触发观察者 → 重扫 → 再写，变成死循环（页面一直闪）
     const reasonEl = el.querySelector('.bfa-wn-reason');
     const reasonStr = '命中：' + reasonText(decision);
     if (reasonEl && reasonEl.textContent !== reasonStr) reasonEl.textContent = reasonStr;
@@ -1035,17 +1311,22 @@
   let watchCheckKey = '';
   function checkWatchPage() {
     if (config.enabled === false) {
-      removeWatchNotice();
+      if (document.getElementById(NOTICE_ID)) removeWatchNotice();
       watchCheckKey = '';
       return;
     }
     const m = location.pathname.match(/\/video\/([Bb][Vv][0-9A-Za-z]+)/);
     if (!m) {
-      removeWatchNotice();
+      if (document.getElementById(NOTICE_ID)) removeWatchNotice();
       watchCheckKey = '';
       return;
     }
     if (!document.body) return;
+    if (!hasVideoRules()) {
+      removeWatchNotice();
+      watchCheckKey = '';
+      return;
+    }
     const bvid = 'BV' + m[1].slice(2);
     const info = extractWatchInfo();
 
@@ -1056,7 +1337,7 @@
       tags = mergeUnique(tags, cached.tags);
       topicTags = mergeUnique(topicTags, cached.topics);
     } else if (compiled.needsTags) {
-      tagService.request(bvid, () => scheduleScan(30));
+      tagService.request(bvid, () => scheduleScan(40));
     }
 
     const decision = BF.evaluateCard(compiled, { uid: info.uid, upName: info.upName, tags, topicTags, text: '' });
@@ -1064,10 +1345,30 @@
     try { dismissed = sessionStorage.getItem('bfa_dismiss_' + bvid) === '1'; } catch (err) { /* ignore */ }
 
     if (!decision || dismissed) {
-      removeWatchNotice();
+      if (document.getElementById(NOTICE_ID)) removeWatchNotice();
+      watchCheckKey = '';
       return;
     }
-    showWatchNotice(bvid, decision);
+    const key = bvid + '|' + decision.by + '|' + decision.label;
+    if (key !== watchCheckKey || !document.getElementById(NOTICE_ID)) {
+      watchCheckKey = key;
+      showWatchNotice(bvid, decision);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 开关变化的页面可见反馈（用户操作开关后轻提示 3 秒；首次加载页面不弹，不打扰正常浏览）
+  // ---------------------------------------------------------------------------
+  function showRuleFeedback() {
+    if (retired || !document.body || !isContextAlive()) return;
+    if (config.enabled === false) {
+      showToast('屏蔽已暂停 · 本页内容已恢复原样');
+      return;
+    }
+    const parts = [];
+    if (stats.blocked > 0) parts.push(stats.blocked + ' 个视频');
+    if (stats.ads > 0) parts.push(stats.ads + ' 处广告');
+    showToast(parts.length ? '已生效 · 本页隐藏 ' + parts.join('、') : '已生效 · 本页暂无命中内容');
   }
 
   // ---------------------------------------------------------------------------
@@ -1077,56 +1378,71 @@
     if (retired) return;
     if (!isContextAlive()) { retire(); return; }
     lastHref = location.href;
-    infoCache = new WeakMap(); // SPA 切换后清空卡片信息缓存
-    scheduleScan(60);
+    configEpoch += 1;
+    infoCache = new WeakMap();
+    watchCheckKey = '';
+    lastSentStatsKey = '';
+    if (videoOwned.size || adOwned.size) needsFullRestore = true;
+    applyAdCss();
+    if (document.body) scan(true);
+    else scheduleScan(0, true);
   }
 
   function onStorageChanged(changes, area) {
-    if (retired || !isContextAlive()) { retire(); return; }
+    if (retired) return;
+    if (!isContextAlive()) { retire(); return; }
     if (area !== 'local' || !changes[BF.CONFIG_KEY]) return;
-    config = BF.normalizeConfig(changes[BF.CONFIG_KEY].newValue);
+    const prevSig = currentRulesSig;
+    const next = BF.normalizeConfig(changes[BF.CONFIG_KEY].newValue);
+    const nextSig = rulesSignature(next);
+    if (nextSig === prevSig) return; // 内容没变（例如保存其它字段触发的回写）不做无用重扫
+    const wasEnabled = config.enabled !== false;
+    config = next;
     compiled = BF.compileConfig(config);
-    scheduleScan(30);
+    currentRulesSig = nextSig;
+    configEpoch += 1;
+    infoCache = new WeakMap();
+    lastSentStatsKey = '';
+    if (!config.enabled && wasEnabled) needsFullRestore = true;
+    applyAdCss(); // CSS 规则立即生效/移除，不等下一轮定时器
+    if (compiled.needsTags) tagService.init();
+    if (document.body) scan(true);
+    else scheduleScan(0, true);
+
+    // 页面变动带来的首次配置同步不算用户手动切换；用户主动改开关时给一次轻提示
+    if (document.body && prevSig && prevSig !== nextSig) {
+      if (feedbackTimer) clearTimeout(feedbackTimer);
+      feedbackTimer = setTimeout(() => {
+        feedbackTimer = 0;
+        showRuleFeedback();
+      }, 380);
+    }
   }
 
   function boot() {
-    tagService.init().then(() => scheduleScan(0));
-    BF.loadConfig().then((cfg) => {
-      config = cfg;
-      compiled = BF.compileConfig(cfg);
-      scheduleScan(0);
-    });
+    currentRulesSig = rulesSignature(config);
+    // 1) 立即按默认开启状态注入内置广告 CSS（document_start，<body> 尚未解析时就已经生效，避免首屏广告闪一下）
+    applyAdCss();
 
-    try {
-      io = new IntersectionObserver((entries) => {
-        if (retired) return;
-        if (!isContextAlive()) { retire(); return; }
-        let changed = false;
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            visibleRoots.add(entry.target);
-            changed = true;
-          }
-        }
-        if (changed) scheduleScan(40);
-      }, { rootMargin: '400px 0px' });
-    } catch (err) {
-      io = null;
-    }
-
+    // 2) 立刻挂上 DOM 观察者，尽早捕获 <body> 与首批卡片
     const attachObserver = () => {
+      if (mo || retired) return;
       const target = document.documentElement || document;
       try {
         mo = new MutationObserver((records) => {
           if (retired) return;
           if (!isContextAlive()) { retire(); return; }
+          let hasPageChange = false;
           for (const r of records) {
-            // 只有「页面自己」的变动才重扫；提示条自身的增删改不算，避免自己触发自己
-            if (!isOwnMutation(r)) {
-              scheduleScan(140);
-              return;
-            }
+            if (!isOwnMutation(r)) { hasPageChange = true; break; }
           }
+          if (!hasPageChange) return;
+          if (config.enabled === false || !hasAnyWork()) {
+            // 关闭态/无生效规则时页面怎么变都不重扫；仅在还残留隐藏内容时触发一次还原
+            if (domDirty || needsFullRestore) scheduleScan(40, true);
+            return;
+          }
+          scheduleScan(150);
         });
         mo.observe(target, { childList: true, subtree: true });
       } catch (err) { mo = null; }
@@ -1134,23 +1450,78 @@
     if (document.documentElement) attachObserver();
     else document.addEventListener('readystatechange', attachObserver, { once: true });
 
-    // 滚动（下拉/翻页加载更多）时补扫一次，兜底虚拟列表等没有 DOM 变动的场景
-    onScrollHandler = () => scheduleScan(300);
+    try {
+      io = new IntersectionObserver((entries) => {
+        if (retired) return;
+        if (!isContextAlive()) { retire(); return; }
+        let changed = false;
+        for (const entry of entries) {
+          if (entry.isIntersecting && !visibleRoots.has(entry.target)) {
+            visibleRoots.add(entry.target);
+            changed = true;
+          }
+        }
+        if (changed && config.enabled !== false && compiled.needsTags) scheduleScan(40);
+      }, { rootMargin: '400px 0px' });
+    } catch (err) {
+      io = null;
+    }
+
+    // 3) 并行读取用户配置；读到后立刻同步精确规则与标签缓存
+    BF.loadConfig().then((cfg) => {
+      if (retired) return;
+      if (!isContextAlive()) { retire(); return; }
+      const prevSig = currentRulesSig;
+      config = cfg;
+      compiled = BF.compileConfig(config);
+      currentRulesSig = rulesSignature(cfg);
+      configEpoch += 1;
+      infoCache = new WeakMap();
+      applyAdCss();
+      const runFirstScan = () => {
+        if (retired || !isContextAlive()) return;
+        if (document.body) scan(true);
+        else scheduleScan(0, true);
+      };
+      // 有标签规则时先等标签缓存入内存再首轮扫描，让热缓存视频在首轮扫描就命中隐藏，不必多等一轮重扫
+      if (compiled.needsTags) tagService.init().then(runFirstScan);
+      else runFirstScan();
+      // 若用户在配置加载极快时就改了设置，不在这里弹提示；保持 prevSig 引用仅为可读性
+      void prevSig;
+    }).catch(() => { /* 读取失败时沿用默认配置 */ });
+
+    onDomReadyHandler = () => {
+      onDomReadyHandler = null;
+      if (retired || !isContextAlive()) return;
+      scan(true);
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', onDomReadyHandler, { once: true });
+    }
+
+    // 滚动兜底（仅在确实有需要时；虚拟列表主要靠 DOM 变动 + IntersectionObserver）
+    onScrollHandler = () => {
+      if (retired || config.enabled === false || !hasAnyWork()) return;
+      scheduleScan(450);
+    };
     window.addEventListener('scroll', onScrollHandler, { passive: true, capture: true });
 
     urlTimer = setInterval(() => {
       if (retired) return;
       if (!isContextAlive()) { retire(); return; }
       if (location.href !== lastHref) onUrlChange();
-    }, 600);
+    }, 700);
     window.addEventListener('popstate', onUrlChange);
+    window.addEventListener('hashchange', onUrlChange);
 
     try { chrome.storage.onChanged.addListener(onStorageChanged); } catch (err) { /* ignore */ }
     try {
       chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (retired || !isContextAlive()) { retire(); return; }
-        if (msg && msg.type === 'bf:getStats') {
-          sendResponse({ blocked: stats.blocked, total: stats.total, ads: stats.ads, href: location.href });
+        if (msg && (msg.type === 'bf:getStats' || msg.type === 'bf:rescan')) {
+          // 返回前先同步跑一次（已是最新也很快），确保弹窗拿到的是扫描后的真实数字，而不是未扫描的 0
+          if (document.body) scan(true);
+          sendResponse({ ok: true, blocked: stats.blocked, total: stats.total, ads: stats.ads, href: location.href, enabled: config.enabled !== false });
         } else if (msg && msg.type === 'bf:pickerStart') {
           if (config.enabled === false) {
             sendResponse({ ok: false, disabled: true });
@@ -1193,6 +1564,12 @@
       scanning,
       retired,
       scans: scanCount,
+      perf: {
+        qsaCalls: PERF.qsaCalls,
+        scanMsAvg: scanCount ? Math.round((PERF.scanMsTotal / scanCount) * 100) / 100 : 0,
+        scanMsMax: PERF.scanMsMax,
+        scanMsLast: PERF.lastScanMs,
+      },
     });
   } catch (err) {
     /* ignore */

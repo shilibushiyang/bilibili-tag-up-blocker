@@ -203,12 +203,12 @@ test('配置新增 customAdRules：默认空字符串，保留并规整文本，
   assert.equal(BF.normalizeConfig({ customAdRules: 123 }).customAdRules, '');
 });
 
-test('去广告版 manifest：v0.4.1，中英文本地化（default_locale=zh_CN），内容脚本加载 adfilters / adblock-rules；弹窗不显示自定义规则界面但保留底层能力，右上角有总开关图标', () => {
+test('去广告版 manifest：v0.4.2，中英文本地化（default_locale=zh_CN），内容脚本加载 adfilters / adblock-rules；弹窗不显示自定义规则界面但保留底层能力，右上角有总开关图标', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const m = JSON.parse(fs.readFileSync(path.join(root, 'extension-adblock', 'manifest.json'), 'utf8'));
-  assert.equal(m.version, '0.4.1');
+  assert.equal(m.version, '0.4.2');
   // 本地化：默认简体中文，商店包才能被 Partner Center 识别为 Chinese (Simplified)，中文搜索才会有中文列表
   assert.equal(m.default_locale, 'zh_CN');
   assert.equal(m.name, '__MSG_extensionName__');

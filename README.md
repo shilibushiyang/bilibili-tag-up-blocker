@@ -28,7 +28,7 @@
 
 ## 安装
 
-**Microsoft Edge 加载项商店**：<https://microsoftedge.microsoft.com/addons/detail/ienimieipfcgabdeadjfpgdingafinpg>（商店当前上架 v0.4.0；v0.4.1 更新已提交审核，通过后商店会自动更新）。
+**Microsoft Edge 加载项商店**：<https://microsoftedge.microsoft.com/addons/detail/ienimieipfcgabdeadjfpgdingafinpg>（商店当前上架 v0.4.1；v0.4.2 更新已提交审核，通过后商店会自动更新）。
 
 **从 GitHub 安装（免商店）**
 
@@ -40,7 +40,7 @@
 
 ## 使用
 
-弹窗自上而下：右上角电源图标（总开关）→ 屏蔽标签 → 屏蔽 UP 主 → 屏蔽分区引流 → 屏蔽创作激励 → 广告拦截。
+弹窗自上而下：吸顶栏（标题 + 右上角电源图标总开关）→ 屏蔽标签 → 屏蔽 UP 主 → 屏蔽分区引流 → 屏蔽创作激励 → 广告拦截 → 吸底栏（本页实时统计 + 立即重扫按钮 + 清空全部）。
 
 - 添加标签：输入后点「添加」或按回车；点药丸文字可编辑，`×` 变 `✓` 后确认。
 - 点「清空全部」会恢复默认配置（标签、UP、各开关与广告拦截开关一并重置）。
@@ -73,7 +73,7 @@ node tests\e2e-adblock-cdp.mjs          # 无头 Edge 端到端·去广告版 59
 ```
 
 ```text
-extension-adblock/       去广告版扩展源码（商店 / 发布版，v0.4.1）
+extension-adblock/       去广告版扩展源码（商店 / 发布版，v0.4.2）
 extension/               主版本源码（v0.2.4，不含广告拦截，仅对照）
 tests/                   单元测试与无头浏览器端到端测试
 docs/                    项目主页、隐私政策、截图与开发记录
