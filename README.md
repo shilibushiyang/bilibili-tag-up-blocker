@@ -84,6 +84,23 @@ store-assets/            商店上架文案与图片素材（不入 Git）
 
 **Bilibili Tag & UP Blocker · Ad-Free** — a free, open-source MV3 browser extension that hides Bilibili videos by tag or uploader locally and filters feed, watch-page and floating ads. No tracking, no data collection, everything stays in local browser storage. Licensed under PolyForm Noncommercial 1.0.0: personal use, modification and sharing are welcome; **selling or any commercial use is not allowed**.
 
+## 参考与致谢
+
+本项目全部源码为自行编写，`extension-adblock/` 与 `extension/` 中不包含下列任何项目的代码或规则库。以下公开资料与开源项目仅作为语法、思路与 B 站页面结构的参考，在此致谢：
+
+**广告拦截（去广告版）**
+
+- **Adblock Plus / AdGuard 外观过滤语法** —— `domain##selector`、`#@#` 例外等公开写法（[ABP 过滤语法文档](https://help.eyeo.com/adblockplus/how-to-write-filters)）；`core/adfilters.js` 为自写的轻量解析子集。
+- **[AdGuard Filters Registry](https://github.com/AdguardTeam/FiltersRegistry)**（AdGuard Chinese，LGPL-3.0）、**[EasyList China](https://github.com/easylist/easylistchina)**（GPLv3 / CC BY-SA 3.0）、**[CJX's Annoyance List](https://github.com/cjx82630/cjxlist)** —— 仅交叉核对公开列表中明确、结构性的 B 站广告位类名；因许可证与误伤风险，**未拷贝任何规则列表**，内置 50 条规则由本项目在 B 站实测后自行整理。
+- **[bilibili-cleaner](https://github.com/festoney8/bilibili-cleaner)**（MIT）、**[BiliBlockFusion](https://github.com/BRaysMK/BiliBlockFusion)**（Apache-2.0）、**[biliHoyoFairy](https://github.com/gendu-amd/biliHoyoFairy)**（MIT）—— 参考其识别 B 站广告位、首页大图活动轮播（`.recommended-swipe`）整块隐藏的做法。
+
+**标签 / UP 主屏蔽（主版本）**
+
+- **[biliHoyoFairy](https://github.com/gendu-amd/biliHoyoFairy)**（MIT）、**[bilibili-cleaner](https://github.com/festoney8/bilibili-cleaner)**（MIT）、**[BiliBlockFusion](https://github.com/BRaysMK/BiliBlockFusion)**（Apache-2.0）—— 参考其分层架构（接口查询 + DOM 兜底）、选择器登记表与模块化配置的思路。
+- **[bilibili_blocked_videos_by_tags](https://github.com/tjxwork/bilibili_blocked_videos_by_tags)**、**[bilibili-search-purify](https://github.com/houliabc/bilibili-search-purify)**、**[bilibili-1-click-blocker](https://github.com/codertesla/bilibili-1-click-blocker)** 等 —— 仅作功能与交互调研参考，未复制代码。
+
+更详细的调研与取舍记录见 [`docs/开发记录.md`](docs/开发记录.md)。
+
 ## 许可
 
 [PolyForm Noncommercial 1.0.0](LICENSE) © 2026 shilibushiyang — 允许个人与非商业用途使用、修改、分发（须保留许可与版权声明）；禁止任何商业使用，包括收费出售、付费墙、付费代装/代改以牟利等。如需商业授权请联系作者。
